@@ -24,6 +24,7 @@ build/
 *.sqlite3-journal
 *.sqlite3-wal
 *.sqlite3-shm
+*.sqlite3.v1.bak
 cau-hinh.json
 nhat-ky.csv
 

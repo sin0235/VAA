@@ -1,6 +1,11 @@
 # Thiết bị
 
-discovery.py liệt kê tên camera và cổng nối tiếp mà không mở thiết bị.
-workers.py quản lý scan, camera preview và serial chỉ đọc ngoài UI thread.
-Chỉ mở thiết bị được người dùng chọn; chưa có lệnh điều khiển hay ACK firmware.
-Kiểm tra tự động mock I/O trong tests/test_devices.py; xem docs/BACKEND.md.
+discovery.py liệt kê metadata camera/cổng nối tiếp, không mở thử thiết bị.
+workers.py sở hữu camera/serial ngoài UI thread; DeviceConnections chuyển sự kiện
+vào ProductCycle và gửi lệnh đã được điều phối. UI không tự phát lệnh màu.
+handshake.py xác minh firmware 2.1.0, nonce, ACK và snapshot/cạnh hai cảm biến.
+programmer.py chuẩn bị Arduino CLI chính thức, compile và nạp Uno đúng cổng khi
+firmware chưa phù hợp; xác minh lại sau nạp. Chỉ mở cổng/camera người dùng chọn.
+
+Mock lỗi nằm trong tests; check_system.py nối video/UI/SQLite với sketch C++
+qua serial PTY thật. Xem docs/BACKEND.md, docs/IO_MAP.md và docs/VALIDATION.md.

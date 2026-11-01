@@ -1,7 +1,7 @@
 """Giao thức firmware Uno có phiên, ID và phản hồi khớp lệnh."""
 import re
 
-FIRMWARE_VERSION = "2.0.0"
+FIRMWARE_VERSION = "2.1.0"
 ACTIONS = ("START", "STOP", "RED", "BLUE", "YELLOW")
 
 
@@ -23,7 +23,7 @@ class FirmwareHandshake:
         return f"VAA_HELLO {self.nonce}\n".encode("ascii")
 
     def feed(self, data):
-        expected = f"VAA_READY {FIRMWARE_VERSION} {self.nonce} CONTROL_5".encode("ascii")
+        expected = f"VAA_READY {FIRMWARE_VERSION} {self.nonce} CONTROL_5_S2".encode("ascii")
         for byte in data:
             if byte == 10:
                 if not self.discarding and bytes(self.buffer).rstrip(b"\r") == expected:
@@ -82,3 +82,16 @@ def parse_reply(line, nonce):
     except UnicodeDecodeError:
         return None
     return fields[0].decode("ascii"), command_id, value
+
+
+def parse_sensor(line, nonce):
+    fields = line.split()
+    if (len(fields) != 5 or fields[0] not in (b"VAA_SENSOR", b"VAA_SNAPSHOT")
+            or fields[1] != nonce.encode("ascii") or not fields[2].isdigit()
+            or fields[3] not in (b"1", b"2") or fields[4] not in (b"0", b"1")):
+        return None
+    sequence = int(fields[2])
+    if not 1 <= sequence <= 4294967295:
+        return None
+    return {"kind":"snapshot" if fields[0] == b"VAA_SNAPSHOT" else "sensor",
+            "session":nonce, "sequence":sequence, "sensor":int(fields[3]), "active":fields[4] == b"1"}

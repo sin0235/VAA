@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, QStandardPaths
 from vaa.config import DEFAULTS, validate_config
 from vaa.live import LiveRecognition
 from vaa.devices.discovery import camera_backend_name, discover_cameras, discover_serial_ports
-from vaa.devices.handshake import FirmwareHandshake, LineDecoder, command_packet, parse_reply
+from vaa.devices.handshake import FirmwareHandshake, LineDecoder, command_packet, parse_reply, parse_sensor, FIRMWARE_VERSION
 from vaa.devices.programmer import ArduinoProgrammer
 
 log = logging.getLogger(__name__)
@@ -58,7 +58,6 @@ class CameraWorker(QThread):
         self.commands = Queue(maxsize=8)
         self.events = Queue(maxsize=128)
         self.stop_requested = Event()
-        self.sensor_deadline = None
 
     def take_frame(self):
         with self._lock:
@@ -74,7 +73,7 @@ class CameraWorker(QThread):
                 return events
 
     def submit(self, command, payload=None):
-        if command not in ("calibrate", "start", "stop", "reset", "export", "sensor", "hardware_start", "hardware_ack"):
+        if command not in ("calibrate", "start", "stop", "reset", "export", "hardware", "prepare_start", "fail"):
             raise ValueError("Lệnh nhận diện không hợp lệ.")
         if command == "stop":
             self.stop_requested.set()
@@ -127,26 +126,16 @@ class CameraWorker(QThread):
                     self.stop_requested.clear()
                 while not self.commands.empty():
                     command, payload = self.commands.get_nowait()
-                    log.info("recognition.command %s",command)
+                    (log.debug if command == "hardware" else log.info)("recognition.command %s",command)
                     try:
                         if command == "calibrate":
                             event = runtime.calibrate(frame)
-                        elif command == "hardware_ack":
-                            if runtime.journal:
-                                runtime.journal.record("hardware_ack", reason=json.dumps(payload))
-                            event = runtime.snapshot("hardware_ack")
-                        elif command == "sensor":
-                            if runtime.journal:
-                                runtime.journal.record("sensor", reason=json.dumps(payload))
-                            if runtime.session and runtime.session.state == "running" and payload["sensor"] == 1 and payload["active"]:
-                                if runtime.session.sensor_pending:
-                                    raise ValueError("Vật kế tiếp đến khi vật trước chưa có kết quả; hãy Stop kiểm tra.")
-                                runtime.session.sensor_pending = True
-                                self.sensor_deadline = time.monotonic() + 10
-                            event = runtime.snapshot("sensor")
-                        elif command == "hardware_start":
-                            event = runtime.start()
-                            runtime.session.sensor_required = True
+                        elif command == "hardware":
+                            event = runtime.hardware(payload)
+                        elif command == "prepare_start":
+                            event = runtime.request_start()
+                        elif command == "fail":
+                            event = runtime.fail(payload)
                         elif command == "start":
                             event = runtime.start()
                         elif command == "reset":
@@ -155,26 +144,19 @@ class CameraWorker(QThread):
                             event = runtime.export_csv(payload)
                     except (ValueError, OSError) as error:
                         log.exception("recognition.command.failed command=%s",command)
-                        event = runtime.snapshot("command_error")
-                        event["message"] = str(error)
+                        event = runtime.fail(str(error))
                     self.publish(event)
-                if runtime.session and runtime.session.sensor_required and runtime.session.sensor_pending and self.sensor_deadline is not None and time.monotonic() > self.sensor_deadline:
-                    runtime.stop()
-                    runtime.session.sensor_pending = False
-                    fault = runtime.snapshot("command_error")
-                    fault["message"] = "Quá 10 giây sau cảm biến đầu chưa có kết quả màu; đã dừng. Kiểm tra ROI và chiều băng tải."
-                    self.publish(fault)
                 try:
                     detection, event = runtime.process(frame, index, (time.monotonic() - origin) * 1000)
                 except ValueError as error:
                     log.exception("recognition.frame.failed index=%s",index)
                     detection = None
-                    event = runtime.snapshot("recognition_error")
-                    event["message"] = str(error)
+                    event = runtime.fail(str(error))
+                    event["kind"] = "recognition_error"
                 if event is not None:
                     log.debug("recognition.event kind=%s counts=%s",event["kind"],event["counts"])
                     self.publish(event)
-                running = runtime.session is not None and runtime.session.state == "running"
+                running = runtime.session is not None and runtime.session.state == "running" and (not runtime.hardware_mode or runtime.cycle.state == "RUNNING")
                 calibrated = runtime.session is not None and runtime.session.state != "fault"
                 with self._lock:
                     self._frame = CameraFrame(frame, detection, running, calibrated)
@@ -207,12 +189,17 @@ class SerialWorker(QThread):
         self.stop_requested = Event()
         self.ready = False
         self.lease = 0
+        self.last_received = 0
+        self.stop_token = None
+        self.stop_lock = Lock()
 
     def submit(self, action, token=None):
         if not self.ready:
             raise ValueError("Arduino chưa xác nhận firmware.")
         if action == "STOP":
-            self.stop_requested.set()
+            with self.stop_lock:
+                self.stop_token = token
+                self.stop_requested.set()
             return
         command_packet("0"*16, 1, action)
         try:
@@ -229,6 +216,7 @@ class SerialWorker(QThread):
             if int(self.baud) != 9600:
                 raise ValueError("Firmware hệ thống dùng 9600 baud; chọn lại 9600.")
             for attempt in range(2):
+                decoder, initial = LineDecoder(), []
                 connection = serial.Serial(self.port, 9600, timeout=.05, write_timeout=.5)
                 self.status.emit("open", f"{self.port}: đang xác nhận firmware…")
                 handshake = FirmwareHandshake(nonce, time.monotonic())
@@ -236,11 +224,15 @@ class SerialWorker(QThread):
                     request = handshake.request(time.monotonic())
                     if request:
                         self.write(connection, request)
-                    if handshake.feed(connection.read(256)):
+                    data = connection.read(256)
+                    initial.extend(decoder.feed(data))
+                    initial = initial[-16:]
+                    if handshake.feed(data):
                         break
                 if self.isInterruptionRequested():
                     return
                 if handshake.verified:
+                    initial = [line for line in initial if not line.startswith(b"VAA_BOOT ")]
                     break
                 connection.close()
                 connection = None
@@ -250,24 +242,29 @@ class SerialWorker(QThread):
                 ArduinoProgrammer(workspace, lambda text: self.status.emit("programming", text), self.isInterruptionRequested).upload(self.port)
                 nonce = secrets.token_hex(8)
             self.ready = True
-            self.status.emit("ready", f"{self.port}: firmware 2.0.0 · cảm biến D7/D8 · relay D2–D6")
-            decoder, pending, running = LineDecoder(), None, False
+            self.status.emit("ready", f"{self.port}: firmware {FIRMWARE_VERSION} · cảm biến D7/D8 · relay D2–D6")
+            pending, running = None, False
             next_ping = 0
             sensor_sequence = 0
+            self.last_received = time.monotonic()
             while not self.isInterruptionRequested():
                 now = time.monotonic()
+                if now - self.last_received > 1.5:
+                    raise OSError("Arduino không gửi trạng thái cảm biến trong 1,5 giây; kiểm tra USB/firmware.")
                 if running and now > self.lease:
                     raise OSError("Không có frame camera mới; đã dừng hệ thống.")
                 if now >= next_ping:
                     self.write(connection, f"VAA_PING {nonce}\n".encode())
                     next_ping = now + .4
                 if self.stop_requested.is_set():
-                    self.stop_requested.clear()
+                    with self.stop_lock:
+                        stop_token = self.stop_token
+                        self.stop_requested.clear()
                     while not self.commands.empty():
                         self.commands.get_nowait()
                     pending = None
                     running = False
-                    action, token = "STOP", None
+                    action, token = "STOP", stop_token
                 elif pending is None:
                     try:
                         action, token = self.commands.get_nowait()
@@ -281,22 +278,24 @@ class SerialWorker(QThread):
                     command_id += 1
                     self.write(connection, command_packet(nonce, command_id, action))
                     pending = (command_id, action, token, now + 1.5)
-                for line in decoder.feed(connection.read(256)):
+                    self.event.emit({"kind":"sent", "action":action, "token":token, "command_id":command_id, "session":nonce})
+                lines, initial = initial + decoder.feed(connection.read(256)), []
+                for line in lines:
                     reply = parse_reply(line, nonce)
                     if reply and pending and reply[1] == pending[0]:
                         _, expected, token, _ = pending
                         if reply[0] != "VAA_ACK" or reply[2] != expected:
                             raise OSError(f"Arduino từ chối {expected}: {reply[2]}")
                         running = expected == "START" or (running and expected != "STOP")
-                        self.event.emit({"kind":"ack", "action":expected, "token":token})
+                        self.event.emit({"kind":"ack", "action":expected, "token":token, "command_id":reply[1], "session":nonce})
                         pending = None
-                    fields = line.split()
-                    if len(fields) == 5 and fields[:2] == [b"VAA_SENSOR", nonce.encode()]:
-                        if fields[2].isdigit() and fields[3] in (b"1",b"2") and fields[4] in (b"0",b"1"):
-                            sequence = int(fields[2])
-                            if sequence > sensor_sequence:
-                                sensor_sequence = sequence
-                                self.event.emit({"kind":"sensor", "sensor":int(fields[3]), "active":fields[4]==b"1"})
+                    sensor_event = parse_sensor(line, nonce)
+                    if sensor_event and sensor_event["sequence"] > sensor_sequence:
+                        sensor_sequence = sensor_event["sequence"]
+                        self.last_received = time.monotonic()
+                        self.event.emit(sensor_event)
+                    if line.startswith(b"VAA_BOOT "):
+                        raise OSError("Arduino đã reset; kết nối lại và kiểm tra vật trước khi Start.")
                     if line.startswith(f"VAA_FAULT {nonce} ".encode()):
                         raise OSError("Arduino báo watchdog; hệ thống đã dừng.")
                 if pending and time.monotonic() > pending[3]:
@@ -333,6 +332,8 @@ class DeviceConnections(QObject):
         self.keys = {"camera": None, "serial": None}
         self.desired = {"camera": None, "serial": None}
         self.failed = set()
+        self.system_requested = False
+        self.sensor_events = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reconcile)
         self.timer.start(50)
@@ -346,6 +347,8 @@ class DeviceConnections(QObject):
         if values["port"] and not any(item.port == values["port"] for item in ports):
             raise ValueError("Cổng USB đã chọn không còn trong danh sách. Hãy làm mới thiết bị.")
         camera_values = {**values, "port": "", "baud": DEFAULTS["baud"]}
+        if self.system_requested:
+            self.stop_system()
         self.desired = {"camera": (selected, json.dumps(camera_values, sort_keys=True)) if selected else None,
                         "serial": (values["port"], values["baud"]) if values["port"] else None}
         self.failed.clear()
@@ -358,9 +361,13 @@ class DeviceConnections(QObject):
                 if self.keys[kind] != desired:
                     worker.requestInterruption()
                 if worker.isRunning():
+                    if kind == "camera":
+                        events = self.route_events(worker.take_events())
+                        if events:
+                            self.recognition.emit(events)
                     continue
                 if kind == "camera":
-                    self.recognition.emit(worker.take_events())
+                    self.recognition.emit(self.route_events(worker.take_events(), allow_controls=False))
                 worker.deleteLater()
                 self.workers[kind] = None
                 if self.keys[kind] == desired and not worker.isInterruptionRequested():
@@ -372,7 +379,11 @@ class DeviceConnections(QObject):
                 continue
             worker = CameraWorker(desired[0], json.loads(desired[1]), self.database) if kind == "camera" else SerialWorker(*desired)
             if kind == "serial":
-                worker.event.connect(self.hardware.emit)
+                self.invalidate_serial("Đang mở phiên Arduino mới.")
+                worker.event.connect(lambda event, w=worker: self.hardware_report(w, event))
+            else:
+                for event in sorted(self.sensor_events.values(), key=lambda event:event["sequence"]):
+                    worker.submit("hardware", {**event,"kind":"snapshot"})
             self.workers[kind], self.keys[kind] = worker, desired
             worker.status.connect(lambda state, text, k=kind, w=worker: self.report(k, w, state, text))
             self.status.emit(kind, "opening", "Đang mở thiết bị…")
@@ -380,7 +391,75 @@ class DeviceConnections(QObject):
 
     def report(self, kind, worker, state, text):
         if self.workers[kind] is worker and self.keys[kind] == self.desired[kind]:
+            if state == "error":
+                self.stop_system(text)
+            if kind == "serial" and state != "ready":
+                self.invalidate_serial(text)
             self.status.emit(kind, state, text)
+
+    def invalidate_serial(self, message):
+        self.sensor_events.clear()
+        camera = self.workers["camera"]
+        if camera and camera.isRunning() and not camera.isInterruptionRequested():
+            try:
+                camera.submit("hardware", {"kind":"disconnected", "message":message})
+            except ValueError:
+                camera.requestInterruption()
+
+    def hardware_report(self, worker, event):
+        if self.workers["serial"] is not worker or self.keys["serial"] != self.desired["serial"] or worker.isInterruptionRequested():
+            return
+        if event["kind"] in ("snapshot", "sensor"):
+            self.sensor_events[event["sensor"]] = event
+        camera = self.workers["camera"]
+        if camera and camera.isRunning() and not camera.isInterruptionRequested():
+            try:
+                camera.submit("hardware", event)
+            except ValueError as error:
+                self.stop_system(str(error))
+                camera.requestInterruption()
+                self.status.emit("camera", "error", str(error))
+        self.hardware.emit(event)
+
+    def route_events(self, events, allow_controls=True):
+        if any(event["kind"] in ("command_error", "recognition_error")
+               or (event.get("cycle") or {}).get("state") == "FAULT" for event in events):
+            self.system_requested = False
+        for event in events:
+            for command in event.get("commands", []):
+                if not allow_controls or (command["action"] != "STOP" and not self.system_requested):
+                    continue
+                try:
+                    self.actuate(command["action"], command["token"])
+                except ValueError as error:
+                    if command["action"] != "STOP":
+                        self.stop_system(str(error))
+        return events
+
+    def start_system(self):
+        if self.system_requested:
+            raise ValueError("Đã có yêu cầu Start; hãy chờ phản hồi.")
+        serial_worker = self.workers["serial"]
+        if not serial_worker or not serial_worker.ready or serial_worker.isInterruptionRequested():
+            raise ValueError("Arduino chưa xác nhận firmware.")
+        if time.monotonic() > serial_worker.lease:
+            raise ValueError("Camera chưa có frame mới; kiểm tra camera trước khi Start.")
+        if len(self.sensor_events) != 2 or time.monotonic() - serial_worker.last_received > 1.5:
+            raise ValueError("Chưa có trạng thái mới của hai cảm biến; hãy chờ Arduino.")
+        self.submit("prepare_start")
+        self.system_requested = True
+
+    def stop_system(self, reason=None):
+        self.system_requested = False
+        camera = self.workers["camera"]
+        if camera and camera.isRunning() and not camera.isInterruptionRequested():
+            try:
+                camera.submit("fail", reason) if reason else camera.submit("stop")
+            except ValueError:
+                camera.requestInterruption()
+        worker = self.workers["serial"]
+        if worker and worker.ready and worker.isRunning():
+            worker.submit("STOP")
 
     def take_frame(self):
         worker = self.workers["camera"]
@@ -390,7 +469,7 @@ class DeviceConnections(QObject):
 
     def take_events(self):
         worker = self.workers["camera"]
-        return worker.take_events() if worker is not None else []
+        return self.route_events(worker.take_events()) if worker is not None else []
 
     def submit(self, command, payload=None):
         worker = self.workers["camera"]
@@ -410,10 +489,13 @@ class DeviceConnections(QObject):
             worker.lease = time.monotonic() + 1.5
 
     def disconnect_camera(self):
+        self.stop_system()
         self.desired["camera"] = None
         self.reconcile()
 
     def disconnect(self):
+        self.stop_system()
+        self.invalidate_serial("Đã ngắt Arduino.")
         self.desired = {"camera": None, "serial": None}
         self.failed.clear()
         for kind, worker in self.workers.items():

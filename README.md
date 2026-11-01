@@ -18,7 +18,7 @@ cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime 
 1. Mở Cấu hình hệ thống; chọn camera/cổng USB từ danh sách rồi Kết nối.
 2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
 3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
-4. Chờ firmware Arduino xác nhận rồi nhấn Start. Cảm biến D7 mở lượt xử lý màu; cần đủ frame trống trước lượt đầu và giữa các lượt.
+4. Chờ firmware 2.1.0, D7/D8 có dữ liệu và D7/ROI trống rồi nhấn Start. Sau ACK START, cạnh D7 mở lượt màu; mỗi lượt cần ACK màu và khoảng trống trước vật tiếp.
 5. Stop gửi xung STOP và dừng nhận diện nhưng giữ nhật ký. Xóa bộ đếm cần xác nhận và không xóa lịch sử.
 
 Chưa kết nối camera: khung ảnh trống với trạng thái chưa kết nối, tất cả bộ đếm
@@ -40,7 +40,8 @@ dừng nhận diện, vẫn giữ camera preview và cho lấy nền mới.
 ## Nhật ký và phần cứng
 
 SQLite lưu trong thư mục dữ liệu ứng dụng của hệ điều hành qua QStandardPaths,
-tên live.sqlite3. Mỗi kết nối camera có phiên mới khi lấy nền; các phiên cũ vẫn
+tên live.sqlite3. Schema v2 liên kết product_id/command_id; DB v1 được backup trước migration.
+Mỗi kết nối camera có phiên mới khi lấy nền; các phiên cũ vẫn
 trong database. UI khởi động ở trạng thái mới, không tự nạp số đếm phiên cũ.
 Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không tự ghi hình camera.
 
@@ -51,7 +52,8 @@ Xem [hướng dẫn Windows](docs/WINDOWS.md) và [đấu dây/firmware](firmwar
 Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
 
 Đã ghi nhận Uno R3, camera cao 35 cm, cách cảm biến đầu 5 cm và hai cảm biến cách
-nhau 10 cm. Chưa tính thời điểm gạt khi chưa biết tốc độ/chiều băng tải và trigger.
+nhau 10 cm. Xanh dương được xác nhận đi tới cuối băng tải. Chưa tự tính thời điểm gạt;
+PLC phụ trách cơ cấu theo I/O thực cần đối chiếu. ACK không chứng minh về khay.
 
 ## Replay offline và kiểm tra
 
@@ -66,6 +68,8 @@ uv run python -m vaa.replay data/raw/video.avi \
 
 uv run python -m unittest discover -s tests -v
 QT_QPA_PLATFORM=offscreen uv run python check_ui.py
+# Chỉ máy phát triển POSIX có g++, không phải lệnh chạy app Windows:
+QT_QPA_PLATFORM=offscreen uv run python check_system.py
 ```
 
 Video kiểm thử là dữ liệu tổng hợp. Bài kiểm tra UI đọc video bằng OpenCV thật,
@@ -77,6 +81,8 @@ trong tests, không phải chế độ sử dụng app. Kiểm tra tổng hợp 
 ## Tài liệu
 
 - [Windows, camera, COM9 và debug](docs/WINDOWS.md)
+- [Bảng I/O, các chân PLC chưa xác minh](docs/IO_MAP.md)
+- [Bằng chứng và giới hạn kiểm chứng](docs/VALIDATION.md)
 - [Backend, giới hạn và kết nối](docs/BACKEND.md)
 - [Kế hoạch phát triển](docs/PLAN.md)
 - [Các nội dung đã chốt và còn thiếu](docs/DECISIONS.md)

@@ -41,16 +41,16 @@ class FirmwareTests(unittest.TestCase):
                         self.fail(str(states))
                     if phase==0 and worker.ready:
                         worker.submit("START"); phase=1
-                    if phase==1 and any(e.get("action")=="START" for e in events):
+                    if phase==1 and any(e.get("kind")=="ack" and e.get("action")=="START" for e in events):
                         worker.submit("BLUE",42); phase=2
-                    if phase==2 and any(e.get("action")=="BLUE" for e in events):
+                    if phase==2 and any(e.get("kind")=="ack" and e.get("action")=="BLUE" for e in events):
                         worker.submit("STOP"); phase=3
-                    if phase==3 and any(e.get("action")=="STOP" for e in events):
+                    if phase==3 and any(e.get("kind")=="ack" and e.get("action")=="STOP" for e in events):
                         break
                     time.sleep(.005)
-                self.assertTrue(any(e.get("action")=="BLUE" and e.get("token")==42 for e in events),str(events))
+                self.assertTrue(any(e.get("kind")=="ack" and e.get("action")=="BLUE" and e.get("token")==42 for e in events),str(events))
                 self.assertTrue(any(e.get("kind")=="sensor" and e.get("sensor")==1 and e.get("active") for e in events),str(events))
-                self.assertTrue(any(e.get("action")=="STOP" for e in events),str(events))
+                self.assertTrue(any(e.get("kind")=="ack" and e.get("action")=="STOP" for e in events),str(events))
             finally:
                 worker.requestInterruption()
                 self.assertTrue(worker.wait(3000))

@@ -18,29 +18,41 @@ class Journal:
         try:
             version = self.connection.execute("PRAGMA user_version").fetchone()[0]
             tables = self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            if version not in (0, 1) or (version == 0 and tables):
+            if version not in (0, 1, 2) or (version == 0 and tables):
                 raise ValueError("Cơ sở dữ liệu nhật ký không đúng schema hỗ trợ.")
+            if version == 1:
+                if str(path) != ":memory:":
+                    backup_path = Path(str(path) + ".v1.bak")
+                    if backup_path.exists():
+                        raise ValueError(f"Backup migration đã tồn tại: {backup_path}. Giữ file và kiểm tra DB trước khi thử lại.")
+                    with closing(sqlite3.connect(str(backup_path))) as backup:
+                        self.connection.backup(backup)
+                with self.connection:
+                    self.connection.execute("BEGIN IMMEDIATE")
+                    self.connection.execute("ALTER TABLE events ADD COLUMN product_id TEXT")
+                    self.connection.execute("ALTER TABLE events ADD COLUMN command_id INTEGER")
+                    self.connection.execute("PRAGMA user_version=2")
             with self.connection:
                 self.connection.execute("""CREATE TABLE IF NOT EXISTS events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
                     recorded_at TEXT NOT NULL, kind TEXT NOT NULL, frame_index INTEGER,
                     media_ms REAL, label TEXT, score REAL, score_type TEXT,
-                    reason TEXT NOT NULL, config_hash TEXT NOT NULL)""")
-                self.connection.execute("PRAGMA user_version=1")
+                    reason TEXT NOT NULL, config_hash TEXT NOT NULL, product_id TEXT, command_id INTEGER)""")
+                self.connection.execute("PRAGMA user_version=2")
                 self.connection.execute("CREATE INDEX IF NOT EXISTS events_session_kind_id ON events(session_id,kind,id)")
         except Exception:
             self.connection.close()
             raise
 
-    def record(self, kind, *, frame_index=None, media_ms=None, detection=None, reason=""):
+    def record(self, kind, *, frame_index=None, media_ms=None, detection=None, reason="", product_id=None, command_id=None):
         with self.connection:
             cursor = self.connection.execute("""INSERT INTO events
-                (session_id,recorded_at,kind,frame_index,media_ms,label,score,score_type,reason,config_hash)
-                VALUES (?,?,?,?,?,?,?,?,?,?)""", (
+                (session_id,recorded_at,kind,frame_index,media_ms,label,score,score_type,reason,config_hash,product_id,command_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
                     self.session_id, datetime.now(timezone.utc).isoformat(), kind, frame_index, media_ms,
                     detection.label if detection else None, detection.score if detection else None,
                     detection.score_type if detection else None,
-                    reason or (detection.reason if detection else ""), self.configuration_hash))
+                    reason or (detection.reason if detection else ""), self.configuration_hash, product_id, command_id))
         return cursor.lastrowid
 
     def counts(self):
@@ -50,6 +62,12 @@ class Journal:
             WHERE session_id=? AND kind='reset'),0) GROUP BY label""", (self.session_id, self.session_id))
         counts.update({label: count for label, count in rows})
         return counts
+
+    def pulse_count(self):
+        return self.connection.execute("""SELECT COUNT(DISTINCT product_id) FROM events
+            WHERE session_id=? AND kind='pulse_ack' AND product_id IS NOT NULL
+            AND id > COALESCE((SELECT MAX(id) FROM events WHERE session_id=? AND kind='reset'),0)""",
+            (self.session_id, self.session_id)).fetchone()[0]
 
     def reset_counts(self):
         self.record("reset", reason="Đã xóa bộ đếm; giữ nguyên nhật ký.")
@@ -81,10 +99,10 @@ class Journal:
     @staticmethod
     def export_saved_session(database, session_id, path):
         database, target = Path(database).resolve(), Path(path).resolve()
-        if target == database or str(target) in {str(database)+suffix for suffix in ("-journal", "-wal", "-shm")}:
+        if target == database or str(target) in {str(database)+suffix for suffix in ("-journal", "-wal", "-shm", ".v1.bak")}:
             raise ValueError("Không được ghi CSV đè lên cơ sở dữ liệu nhật ký.")
         with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as connection:
-            if connection.execute("PRAGMA user_version").fetchone()[0] != 1:
+            if connection.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
                 raise ValueError("Schema nhật ký không được hỗ trợ.")
             cursor = connection.execute("SELECT * FROM events WHERE session_id=? ORDER BY id", (session_id,))
             Journal._write_csv(target, [item[0] for item in cursor.description], cursor)

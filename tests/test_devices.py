@@ -162,6 +162,7 @@ class ConnectionsTests(unittest.TestCase):
 
     def test_same_device_not_reopened_and_no_implicit_retry(self):
         fake = Mock()
+        fake.take_events.return_value = []
         fake.isRunning.return_value = True
         fake.isInterruptionRequested.return_value = False
         values = validate_config({"camera_identity": CAMERA.identity})
@@ -178,6 +179,8 @@ class ConnectionsTests(unittest.TestCase):
 
     def test_return_to_device_while_closing_restarts_after_exit(self):
         previous, following = Mock(), Mock()
+        previous.take_events.return_value = []
+        following.take_events.return_value = []
         previous.isRunning.return_value = True
         previous.isInterruptionRequested.return_value = False
         values = validate_config({"camera_identity": CAMERA.identity})
@@ -193,6 +196,8 @@ class ConnectionsTests(unittest.TestCase):
 
     def test_switch_waits_for_old_worker_and_drops_old_frames(self):
         previous, following = Mock(), Mock()
+        previous.take_events.return_value = []
+        following.take_events.return_value = []
         previous.isRunning.return_value = True
         following.isRunning.return_value = True
         other = CameraDevice("200:cam-b", "Other", 4, cv2.CAP_V4L2, "cam-b")
@@ -206,6 +211,27 @@ class ConnectionsTests(unittest.TestCase):
             self.manager.reconcile()
             self.assertEqual(constructor.call_count, 2)
             self.assertIs(self.manager.workers["camera"], following)
+
+
+class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        self.manager=DeviceConnections(database=":memory:")
+        self.manager.timer.stop()
+
+    def test_fault_in_same_batch_prevents_earlier_color_dispatch(self):
+        self.manager.system_requested=True
+        events=[{"kind":"detection","cycle":{"state":"RUNNING"},"commands":[{"action":"RED","token":"old"}]},
+                {"kind":"command_error","cycle":{"state":"FAULT"},"commands":[{"action":"STOP","token":"stop"}]}]
+        with patch.object(self.manager,"actuate") as actuate:
+            self.manager.route_events(events)
+        actuate.assert_called_once_with("STOP","stop")
+
+    def test_stop_drops_late_start_command(self):
+        self.manager.system_requested=False
+        with patch.object(self.manager,"actuate") as actuate:
+            self.manager.route_events([{"kind":"starting","commands":[{"action":"START","token":"old"}]}])
+        actuate.assert_not_called()
 
 
 if __name__ == "__main__":

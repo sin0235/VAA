@@ -1,4 +1,4 @@
-"""Giao diện camera thật và nhận màu; chưa phát tín hiệu relay."""
+"""Giám sát camera, lượt nhận dạng và I/O thật; không suy ra trạng thái PLC."""
 import sys
 import os
 import logging
@@ -198,7 +198,7 @@ class Window(QMainWindow):
         top.addWidget(camera, 66)
         operation = QVBoxLayout()
         operation.setSpacing(12)
-        controls, c = panel("Điều khiển nhận diện", icon="sliders")
+        controls, c = panel("Điều khiển vận hành", icon="sliders")
         controls.setMinimumHeight(154)
         buttons = QHBoxLayout()
         self.start = QPushButton("START")
@@ -233,7 +233,7 @@ class Window(QMainWindow):
             row = QHBoxLayout()
             row.addWidget(label("○  " + text))
             row.addStretch()
-            state = label("Chưa kết nối" if text != "PLC FX3U" else "Chưa có phản hồi", "connectionState")
+            state = label("Chưa có dữ liệu" if text.startswith("Cảm biến") else "Chưa kết nối" if text != "PLC FX3U" else "Chưa có phản hồi", "connectionState")
             state.setToolTip(state.text())
             self.device_labels[text] = state
             row.addWidget(state)
@@ -278,7 +278,8 @@ class Window(QMainWindow):
         self.total_count = label("0", "number")
         total.addWidget(self.total_count)
         c.addLayout(total)
-        c.addWidget(label("Lượt nhận diện · chưa xác nhận phân loại cơ khí", "muted", True))
+        self.cycle_label = label("Lượt nhận diện · chưa xác nhận phân loại cơ khí", "muted")
+        c.addWidget(self.cycle_label)
         bottom.addWidget(stats, 48)
         log, c = panel("Nhật ký hoạt động", icon="list")
         self.table = QTableWidget(0, 5)
@@ -331,6 +332,11 @@ class Window(QMainWindow):
         configure.clicked.connect(self.open_configuration)
         row.addWidget(configure)
         row.addStretch()
+        for sensor in (1, 2):
+            state = label(f"D{6+sensor}: —", "connectionState")
+            state.setToolTip(f"Cảm biến {sensor} · chưa có dữ liệu")
+            self.device_labels[f"Cảm biến {sensor} · D{6+sensor}"] = state
+            row.addWidget(state)
         self.usb_state = label("Chưa kết nối Arduino", "connectionState")
         row.addWidget(self.usb_state)
         f.addLayout(row)
@@ -357,6 +363,8 @@ class Window(QMainWindow):
         self.closing = False
         self.serial_ready = False
         self.start_pending = False
+        self.cycle_ready = False
+        self.cycle_state = "STOPPED"
         self.system_running = False
         self.camera_open = False
         self.calibrated = False
@@ -385,40 +393,21 @@ class Window(QMainWindow):
             if running:
                 if not self.camera_open or not self.calibrated:
                     raise ValueError("Kết nối camera và lấy nền trống trước.")
-                self.connections.actuate("START")
+                self.connections.start_system()
                 self.start_pending = True
             else:
+                self.connections.stop_system()
                 self.system_running = False
                 self.start_pending = False
-                self.send_command("stop")
-                self.connections.actuate("STOP")
         except ValueError as error:
             self.notice.setText(str(error))
         self.sync_controls()
 
     def hardware_event(self, event):
-        if event["kind"] == "ack" and self.camera_open:
-            self.send_command("hardware_ack", event)
-        if event["kind"] == "sensor":
-            self.notice.setText(f"Cảm biến {event['sensor']}: {'có vật' if event['active'] else 'trống'}")
-            try:
-                self.connections.submit("sensor", event)
-            except ValueError as error:
-                self.set_running(False)
-                self.notice.setText(str(error))
-        elif event["action"] == "START" and self.start_pending:
-            self.start_pending = False
-            self.system_running = True
-            if not self.send_command("hardware_start"):
-                self.set_running(False)
-        elif event["action"] == "STOP":
-            self.start_pending = False
-        elif event.get("token") is not None:
-            for index in range(self.table.rowCount()):
-                item = self.table.item(index, 4)
-                if item.data(Qt.UserRole) == event["token"]:
-                    item.setText("Đã phát xung")
-        self.sync_controls()
+        if event["kind"] in ("sensor", "snapshot"):
+            target = self.device_labels[f"Cảm biến {event['sensor']} · D{6 + event['sensor']}"]
+            target.setText(f"D{6+event['sensor']}: " + ("Có vật" if event["active"] else "Trống"))
+            target.setToolTip(f"Arduino · phiên {event['session'][:8]} · tín hiệu {event['sequence']}")
 
     def send_command(self, command, payload=None):
         try:
@@ -455,16 +444,15 @@ class Window(QMainWindow):
             self.notice.setText(str(error))
 
     def sync_controls(self):
-        self.start.setEnabled(self.camera_open and self.calibrated and self.serial_ready and not self.recognizing and not self.start_pending)
-        self.stop.setEnabled(self.recognizing or self.start_pending)
-        self.calibrate.setEnabled(self.camera_open and not self.recognizing and not self.start_pending)
+        self.start.setEnabled(self.camera_open and self.calibrated and self.serial_ready and self.cycle_ready and not self.recognizing and not self.start_pending)
+        self.stop.setEnabled(self.serial_ready or self.recognizing or self.start_pending)
+        self.calibrate.setEnabled(self.camera_open and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")
         self.preview_toggle.setEnabled(self.camera_open)
         self.reset.setEnabled(self.camera_open and self.calibrated and self.session_id is not None)
         self.export.setEnabled(self.session_id is not None and not (self.export_worker and self.export_worker.isRunning()))
 
     def device_status(self, kind, state, text):
         log.info("ui.device.status kind=%s state=%s message=%s",kind,state,text)
-        was_running = self.recognizing or self.start_pending
         target = self.device_labels["Camera" if kind == "camera" else "Arduino Uno R3"]
         short = {"opening":"Đang mở…", "error":"Lỗi kết nối", "closed":"Chưa kết nối",
                  "ready":"Firmware VAA đã xác nhận", "unverified":"Firmware chưa trả lời", "programming":"Đang chuẩn bị/nạp firmware…"}.get(state)
@@ -486,9 +474,10 @@ class Window(QMainWindow):
             self.usb_state.setToolTip(text)
         if kind == "serial":
             self.serial_ready = state == "ready"
-        if (kind == "serial" and state != "ready") or (kind == "camera" and state != "open"):
-            if was_running:
-                self.set_running(False)
+        if kind == "serial" and state != "ready":
+            self.cycle_ready = False
+            for sensor in (1, 2):
+                self.device_labels[f"Cảm biến {sensor} · D{6+sensor}"].setText(f"D{6+sensor}: —")
         self.sync_controls()
         self.notice.setText(text)
         self.configuration.message.setText(text)
@@ -506,17 +495,33 @@ class Window(QMainWindow):
             self.calibrated = self.camera_open and event["calibrated"]
             self.recognizing = self.camera_open and event["running"]
             kind = event["kind"]
+            cycle = event.get("cycle")
+            if cycle:
+                self.cycle_ready = cycle["ready"]
+                self.cycle_state = cycle["state"]
+                self.start_pending = cycle["state"] == "STARTING"
+                self.system_running = cycle["state"] == "RUNNING"
+                product = cycle["product_id"][:8] if cycle["product_id"] else "—"
+                phase = {"IDLE":"Chờ vật", "WAIT_COLOR":"Chờ màu", "COMMAND_PENDING":"Chờ ACK", "WAIT_CLEAR":"Chờ vùng trống"}.get(cycle["stage"],cycle["stage"])
+                self.cycle_label.setText(f"Lượt {product} · {phase} · Xung: {event.get('pulse_count',0)}")
+                self.cycle_label.setToolTip(f"{cycle['product_id'] or 'Chưa có lượt'} · {cycle['message']}")
+                for sensor, active in cycle["sensors"].items():
+                    self.device_labels[f"Cảm biến {sensor} · D{6+sensor}"].setText(f"D{6+sensor}: " + ("—" if active is None else "Có vật" if active else "Trống"))
+                if cycle["state"] == "FAULT" or kind in ("starting", "cycle", "detection") or event.get("hardware_ack"):
+                    self.notice.setText(cycle["message"])
             if kind == "detection":
                 self.add_detection(event["row"])
-                if self.serial_ready and self.system_running and self.recognizing:
-                    action = {"Đỏ":"RED", "Xanh dương":"BLUE", "Vàng":"YELLOW"}.get(event["row"]["label"])
-                    try:
-                        self.connections.actuate(action or "STOP", event["row"]["id"])
-                        if action is None:
-                            self.set_running(False)
-                    except ValueError as error:
-                        self.set_running(False)
-                        self.notice.setText(str(error))
+            self.total_count.setToolTip(f"Đã nhận diện: {sum(event['counts'].values())} · Đã phát xung: {event.get('pulse_count',0)} · Chưa có phản hồi về khay")
+            for index in range(self.table.rowCount()):
+                item = self.table.item(index, 4)
+                if cycle and cycle["state"] in ("FAULT", "STOPPING", "STOPPED") and item.text() == "Đang chờ xung":
+                    item.setText("Chưa xác nhận")
+            if kind == "hardware" and event.get("hardware_ack"):
+                ack = event["hardware_ack"]
+                for index in range(self.table.rowCount()):
+                    item = self.table.item(index, 4)
+                    if ack.get("product_id") and item.data(Qt.UserRole) == ack["product_id"]:
+                        item.setText("Đã phát xung")
             messages = {"calibrated":"Đã lấy nền. Để vùng trống vài frame rồi nhấn Start.",
                         "started":"Đang chạy · chờ cảm biến vật thể và kết quả màu.",
                         "stopped":"Đã dừng nhận diện. Nhật ký được giữ nguyên.",
@@ -524,11 +529,10 @@ class Window(QMainWindow):
             if kind in messages and self.camera_open:
                 self.notice.setText(messages[kind])
             if kind in ("command_error", "recognition_error"):
-                if self.serial_ready:
-                    self.set_running(False)
                 self.notice.setText(event["message"])
             if self.camera_open:
-                self.status.setText("Đang nhận diện" if self.recognizing else "Sẵn sàng" if self.calibrated else "Chưa lấy nền")
+                state = {"FAULT":"Lỗi vận hành", "STARTING":"Đang Start…", "STOPPING":"Đang Stop…"}.get(self.cycle_state)
+                self.status.setText(state or ("Đang nhận diện" if self.recognizing else "Sẵn sàng" if self.calibrated and self.cycle_ready else "Chưa sẵn sàng" if self.calibrated else "Chưa lấy nền"))
             if kind == "recognition_error" and self.camera_open:
                 self.status.setText("Lỗi nhận diện")
             self.sync_controls()
@@ -538,12 +542,12 @@ class Window(QMainWindow):
         self.table.insertRow(0)
         self.table.setRowHeight(0, 25)
         timestamp = datetime.fromisoformat(row["recorded_at"]).astimezone().strftime("%H:%M:%S")
-        values = [str(self.detection_number), timestamp, row["label"], confidence_text(row["score"]*100), "Chưa rõ" if row["label"] == "Không rõ" else "Đã nhận diện"]
+        values = [str(self.detection_number), timestamp, row["label"], confidence_text(row["score"]*100), "Chưa rõ" if row["label"] == "Không rõ" else "Đang chờ xung" if row.get("product_id") else "Đã nhận diện"]
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setTextAlignment(Qt.AlignCenter if column == 0 else Qt.AlignLeft | Qt.AlignVCenter)
-            item.setToolTip(f"{row['score_type']} · event {row['id']} · config {row['config_hash'][:12]}")
-            item.setData(Qt.UserRole, row["id"])
+            item.setToolTip(f"{row['score_type']} · lượt {row.get('product_id') or 'offline'} · event {row['id']} · config {row['config_hash'][:12]}")
+            item.setData(Qt.UserRole, row.get("product_id") or row["id"])
             self.table.setItem(0, column, item)
         icon = {"Đỏ":"red", "Xanh dương":"blue", "Vàng":"yellow"}.get(row["label"])
         if icon:
@@ -553,7 +557,6 @@ class Window(QMainWindow):
         self.log_summary.setText(f"{self.detection_number} lượt · hiển thị 5 lượt gần nhất")
 
     def update_camera_frame(self):
-        self.consume_events(self.connections.take_events())
         sample = self.connections.take_frame()
         if sample is not None and self.camera_open:
             self.connections.touch_camera()

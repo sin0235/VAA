@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-const char VERSION[] = "2.0.0";
+const char VERSION[] = "2.1.0";
 const uint8_t PINS[] = {2, 3, 4, 5, 6};
 const unsigned long PULSE_MS = 150;
 const unsigned long WATCHDOG_MS = 2000;
@@ -16,9 +16,9 @@ const uint8_t SENSOR_PINS[] = {7, 8};
 bool sensorState[2], sensorRaw[2];
 unsigned long sensorChanged[2], sensorSequence = 0;
 
-void sendSensor(uint8_t i) {
+void sendSensor(uint8_t i, bool snapshot = false) {
   if (!session[0] || readyPending) return;
-  Serial.print(F("VAA_SENSOR ")); Serial.print(session); Serial.print(' ');
+  Serial.print(snapshot ? F("VAA_SNAPSHOT ") : F("VAA_SENSOR ")); Serial.print(session); Serial.print(' ');
   Serial.print(++sensorSequence); Serial.print(' '); Serial.print(i+1);
   Serial.print(' '); Serial.println(sensorState[i] ? 1 : 0);
 }
@@ -35,8 +35,8 @@ void reply(const char* kind, unsigned long id, const char* value) {
 
 void ready() {
   Serial.print(F("VAA_READY ")); Serial.print(VERSION); Serial.print(' ');
-  Serial.print(session); Serial.println(F(" CONTROL_5"));
-  for (uint8_t i=0; i<2; ++i) sendSensor(i);
+  Serial.print(session); Serial.println(F(" CONTROL_5_S2"));
+  for (uint8_t i=0; i<2; ++i) sendSensor(i, true);
 }
 
 void pulse(uint8_t pin, unsigned long id, const char* action) {
@@ -96,7 +96,10 @@ void handle(char* line) {
   }
   if (!session[0] || strcmp(session, nonce)) return;
   if (!strcmp(kind, "VAA_PING")) {
-    if (!strtok_r(NULL, " ", &save)) heartbeatAt = millis();
+    if (!strtok_r(NULL, " ", &save)) {
+      heartbeatAt = millis();
+      for (uint8_t i=0; i<2; ++i) sendSensor(i, true);
+    }
     return;
   }
   if (strcmp(kind, "VAA_CMD") || readyPending) return;
@@ -135,7 +138,7 @@ void setup() {
     sensorChanged[i] = millis();
   }
   Serial.begin(9600);
-  Serial.println(F("VAA_BOOT 2.0.0"));
+  Serial.println(F("VAA_BOOT 2.1.0"));
   stopSystem(0, "BOOT");
 }
 

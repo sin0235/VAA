@@ -17,11 +17,16 @@ int main(int argc, char**){
   fcntl(0,F_SETFL,O_NONBLOCK);
   auto origin=std::chrono::steady_clock::now();
   setup();
+  unsigned long runAt=0;
   while(true){
    ticks=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-origin).count();
    char buffer[256];int count=read(0,buffer,sizeof(buffer));
    for(int i=0;i<count;++i)Serial.input.push_back(buffer[i]);
-   if(running)levels[7]=LOW;
+   if(argc>2){
+    if(running && runAt==0)runAt=ticks;
+    unsigned long elapsed=ticks-runAt;
+    levels[7]=(running && runAt && ((elapsed>=1000 && elapsed<3000) || (elapsed>=4000 && elapsed<7000))) ? LOW : HIGH;
+   }else if(running)levels[7]=LOW;
    loop();
    if(!Serial.output.empty()){std::cout<<Serial.output<<std::flush;Serial.output.clear();}
    std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -31,7 +36,7 @@ int main(int argc, char**){
  for(int &v:levels)v=HIGH;
  setup(); assert(levels[6]==LOW); advance(150); assert(levels[6]==HIGH);
  send("VAA_HELLO 0123456789abcdef"); advance(150);
- assert(Serial.output.find("VAA_READY 2.0.0")!=std::string::npos);
+ assert(Serial.output.find("VAA_READY 2.1.0")!=std::string::npos);
  send("VAA_CMD 0123456789abcdef 1 START"); assert(levels[5]==LOW);advance(150);
  assert(running); assert(Serial.output.find("VAA_ACK 0123456789abcdef 1 START")!=std::string::npos);
  levels[7]=LOW; loop();advance(19);assert(!sensorState[0]);advance(1);assert(sensorState[0]);

@@ -1,12 +1,12 @@
 """Giao thức nhận dạng không chấp nhận phản hồi sai nonce hoặc phiên bản."""
 import unittest
-from vaa.devices.handshake import FirmwareHandshake
+from vaa.devices.handshake import FirmwareHandshake, parse_sensor, LineDecoder
 
 
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.handshake = FirmwareHandshake("0123456789abcdef",0)
-        self.reply = b"VAA_READY 2.0.0 0123456789abcdef CONTROL_5\n"
+        self.reply = b"VAA_READY 2.1.0 0123456789abcdef CONTROL_5_S2\n"
 
     def test_request_retry_and_timeout_bounded(self):
         self.assertEqual(self.handshake.request(0),b"VAA_HELLO 0123456789abcdef\n")
@@ -22,9 +22,9 @@ class HandshakeTests(unittest.TestCase):
         self.assertFalse(self.handshake.timed_out(10))
 
     def test_wrong_version_nonce_and_capability_not_verified(self):
-        for reply in (self.reply.replace(b"VAA_READY 2.0.0",b"VAA_READY 3"),
+        for reply in (self.reply.replace(b"VAA_READY 2.1.0",b"VAA_READY 3"),
                       self.reply.replace(b"0123456789abcdef",b"1123456789abcdef"),
-                      self.reply.replace(b"CONTROL_5",b"ACTUATE"),b"READY\n"):
+                      self.reply.replace(b"CONTROL_5_S2",b"ACTUATE"),b"READY\n"):
             self.assertFalse(self.handshake.feed(reply))
 
     def test_overlong_line_discarded_without_accepting_suffix(self):
@@ -36,6 +36,20 @@ class HandshakeTests(unittest.TestCase):
         for nonce in ("abc","x"*16,"0123456789abcde\n"):
             with self.assertRaises(ValueError):
                 FirmwareHandshake(nonce,0)
+
+
+class SensorProtocolTests(unittest.TestCase):
+    def test_snapshot_distinct_from_edge_and_framing_bounded(self):
+        nonce="0123456789abcdef"
+        event=parse_sensor(f"VAA_SNAPSHOT {nonce} 1 1 0".encode(),nonce)
+        self.assertEqual(event["kind"],"snapshot")
+        self.assertFalse(event["active"])
+        self.assertEqual(parse_sensor(f"VAA_SENSOR {nonce} 2 1 1".encode(),nonce)["kind"],"sensor")
+        for line in (f"VAA_SENSOR {nonce} 0 1 1",f"VAA_SENSOR {nonce} 3 3 1",f"VAA_SENSOR {nonce} 3 1 2",f"VAA_SENSOR {'f'*16} 3 1 1",f"VAA_SENSOR {nonce} 4294967296 1 1"):
+            self.assertIsNone(parse_sensor(line.encode(),nonce))
+        decoder=LineDecoder()
+        self.assertEqual(decoder.feed(b"x"*200+b"VAA_SENSOR "+nonce.encode()+b" 3 1 1\n"),[])
+        self.assertEqual(decoder.feed(b"OK\n"),[b"OK"])
 
 
 if __name__ == "__main__":
