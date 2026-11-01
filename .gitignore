@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+
+# Dữ liệu và kết quả chạy được quản lý bằng manifest, không commit mặc định.
+data/raw/*
+!data/raw/README.md
+models/*
+!models/README.md
+artifacts/evaluation/*
+!artifacts/evaluation/README.md
+artifacts/logs/*
+!artifacts/logs/README.md
+
+*.egg-info/
+build/
+
+# Cấu hình riêng, credential và dữ liệu xuất cục bộ
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+cau-hinh.json
+nhat-ky.csv

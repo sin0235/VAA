@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vaa-color-sorter"
+version = "0.1.0"
+description = "Desktop UI and offline color-recognition backend for VAA"
+readme = "README.md"
+requires-python = ">=3.12,<3.16"
+dependencies = [
+    "PySide6-Essentials==6.12.0",
+    "numpy==2.5.4",
+    "opencv-python-headless==5.0.0.93",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

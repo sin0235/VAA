@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "values": {
+    "camera": 0,
+    "resolution": "1280 × 720",
+    "port": "",
+    "baud": "9600",
+    "x": 35,
+    "y": 19,
+    "width": 30,
+    "height": 62,
+    "area": 500,
+    "frames": 3,
+    "Đỏ": [
+      170,
+      10,
+      100,
+      255,
+      70,
+      255
+    ],
+    "Xanh dương": [
+      85,
+      130,
+      80,
+      255,
+      60,
+      255
+    ],
+    "Vàng": [
+      20,
+      34,
+      100,
+      255,
+      80,
+      255
+    ],
+    "background_delta": 25,
+    "min_coverage": 0.6,
+    "min_margin": 0.15,
+    "exit_frames": 3
+  }
+}
