@@ -3,9 +3,11 @@
 Ứng dụng desktop cho mô hình phân loại sản phẩm theo màu sắc bằng camera,
 Arduino Uno và PLC. Không sử dụng cảm biến màu.
 
-Hiện có giao diện PySide6 và backend nhận màu offline. Backend chưa được nối
-với màn hình giám sát: hình camera, số đếm và confidence trên UI vẫn là minh họa.
-Không có lệnh điều khiển Arduino, relay hoặc PLC.
+Hiện có giao diện PySide6 và backend nhận màu offline. Backend nhận màu chưa được nối
+với màn hình giám sát: trước khi chọn thiết bị, hình và số liệu là minh họa;
+sau khi mở camera chỉ hiển thị preview thật, chưa có kết quả nhận diện realtime.
+Đã có tự liệt kê camera/cổng USB và preview camera trực tiếp. Không có lệnh
+điều khiển Arduino, relay hoặc PLC.
 
 ## Cài đặt và chạy
 
@@ -19,6 +21,9 @@ uv run python main.py
 Màn hình chính không cuộn, tối thiểu 1280 × 800. Cấu hình mở trong cửa sổ riêng;
 ngưỡng ROI/HSV được kiểm tra chung với backend, có thể mở/lưu JSON có phiên bản.
 Start/Stop và xóa bộ đếm trên UI vẫn tác động vào phần minh họa.
+Trong cấu hình, chọn tên camera/cổng USB rồi Kết nối; không nhập camera index/COM.
+Khi camera thật được mở, app bỏ dữ liệu mẫu và khóa Start/Stop minh họa.
+USB mở chỉ là kết nối cổng, chưa xác nhận firmware hay điều khiển relay.
 
 Theo ảnh mô hình được cung cấp, bộ màu mặc định là đỏ, xanh dương/cyan và vàng;
 nền băng tải là xanh lá. Đây là cấu hình khởi đầu, chưa hiệu chỉnh với camera thật.
@@ -72,3 +77,7 @@ quản lý; requirements.txt giữ cùng các phiên bản trực tiếp để t
 Logo, báo cáo nguồn và thông tin sinh viên được giữ trong repo private; không
 mặc định cấp giấy phép tái sử dụng các tài sản đó. Font Inter có giấy phép trong
 assets/fonts/LICENSE.txt, icon SVG trong assets/icons.
+
+Thông số mô hình đã được cung cấp: Uno R3, camera cao 35 cm, cách cảm biến đầu
+5 cm, hai cảm biến cách nhau 10 cm. Chưa dùng để tính thời điểm gạt vì chiều chạy,
+tốc độ băng tải và trigger chưa được xác nhận. Xem docs/DECISIONS.md.

@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QFrame, QSpinBox, QComboBox, QLabel, QPushButton, QFileDialog)
 
 from vaa.config import DEFAULTS, load_config, save_config, validate_config
+from vaa.devices.workers import DiscoveryWorker
 
 
 def settings_card(title):
@@ -26,15 +27,20 @@ def settings_card(title):
 class Configuration(QWidget):
     applied = Signal(dict)
     close_requested = Signal()
+    connect_requested = Signal(dict)
+    disconnect_requested = Signal()
 
     def __init__(self):
         super().__init__()
         self.fields = {}
         self.values = validate_config({})
+        self.cameras = []
+        self.ports = []
+        self.scan_worker = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-        note = QLabel("Cấu hình dùng chung cho UI và backend offline. Chưa kết nối phần cứng; có thể lưu hoặc mở file JSON.")
+        note = QLabel("Chọn camera và cổng USB từ danh sách, rồi nhấn Kết nối. App không gửi tín hiệu điều khiển relay.")
         note.setObjectName("notice")
         note.setWordWrap(True)
         note.setFixedHeight(42)
@@ -45,15 +51,29 @@ class Configuration(QWidget):
         form.setAlignment(Qt.AlignTop)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(12)
-        self.spin(form, "Camera index", "camera", 0, 10, 0, 0)
+        camera = QComboBox()
+        camera.addItem("Chưa chọn camera", None)
+        self.fields["camera"] = camera
+        self.add_field(form, "Camera", camera, 0, 0)
         self.combo(form, "Độ phân giải", "resolution", ["640 × 480", "1280 × 720", "1920 × 1080"], 0, 1)
-        self.combo(form, "Cổng Arduino", "port", [""], 1, 0, editable=True)
-        self.fields["port"].lineEdit().setPlaceholderText("Nhập cổng Arduino")
-        self.fields["port"].setToolTip("Ví dụ: COM3 trên Windows hoặc /dev/ttyACM0 trên Linux")
+        port = QComboBox()
+        port.addItem("Chưa chọn cổng USB", "")
+        self.fields["port"] = port
+        self.add_field(form, "Vi điều khiển · Arduino Uno R3", port, 1, 0)
         self.combo(form, "Baud rate", "baud", ["9600", "19200", "38400", "57600", "115200"], 1, 1)
-        refresh = QPushButton("Làm mới danh sách thiết bị")
-        refresh.clicked.connect(lambda: self.message.setText("Chưa tích hợp quét thiết bị. Bạn có thể nhập cổng để xem trước cấu hình."))
-        form.addWidget(refresh, 4, 0, 1, 2, Qt.AlignBottom)
+        device_actions = QHBoxLayout()
+        device_actions.setSpacing(8)
+        self.refresh = QPushButton("Làm mới")
+        self.refresh.clicked.connect(self.refresh_devices)
+        device_actions.addWidget(self.refresh)
+        self.connect_button = QPushButton("Kết nối")
+        self.connect_button.setObjectName("primary")
+        self.connect_button.clicked.connect(self.request_connect)
+        device_actions.addWidget(self.connect_button)
+        disconnect = QPushButton("Ngắt kết nối")
+        disconnect.clicked.connect(self.disconnect_requested.emit)
+        device_actions.addWidget(disconnect)
+        form.addLayout(device_actions, 4, 0, 1, 2, Qt.AlignBottom)
         grid.addWidget(source, 0, 0)
         roi, form = settings_card("Vùng nhận diện")
         form.setAlignment(Qt.AlignTop)
@@ -152,7 +172,19 @@ class Configuration(QWidget):
     def set_values(self, values):
         values = validate_config(values)
         for key, field in self.fields.items():
-            if isinstance(field, QSpinBox):
+            if key == "camera":
+                index = field.findData(values["camera_identity"])
+                if index < 0 and values["camera_identity"]:
+                    field.addItem("Camera đã lưu · chưa tìm thấy", values["camera_identity"])
+                    index = field.count() - 1
+                field.setCurrentIndex(max(0, index))
+            elif key == "port":
+                index = field.findData(values[key])
+                if index < 0 and values[key]:
+                    field.addItem(f"{values[key]} · chưa tìm thấy", values[key])
+                    index = field.count() - 1
+                field.setCurrentIndex(max(0, index))
+            elif isinstance(field, QSpinBox):
                 field.setValue(values[key])
             else:
                 field.setCurrentText(values[key])
@@ -168,7 +200,13 @@ class Configuration(QWidget):
     def read_values(self):
         values = self.values.copy()
         values.update({key: field.value() if isinstance(field, QSpinBox) else field.currentText().strip()
-                       for key, field in self.fields.items()})
+                       for key, field in self.fields.items() if key not in ("camera", "port")})
+        identity = self.fields["camera"].currentData() or ""
+        values["camera_identity"] = identity
+        selected = next((item for item in self.cameras if item.identity == identity), None)
+        if selected is not None:
+            values["camera"] = selected.index
+        values["port"] = self.fields["port"].currentData() or ""
         values.update({color: tuple(field.value() for field in fields) for color, fields in self.colors.items()})
         return validate_config(values)
 
@@ -203,3 +241,51 @@ class Configuration(QWidget):
             self.message.setText(f"Không lưu được cấu hình: {error}")
             return
         self.message.setText("Đã lưu JSON. Không tự kết nối phần cứng hoặc thay đổi trạng thái chạy.")
+
+    def refresh_devices(self):
+        if self.scan_worker is not None and self.scan_worker.isRunning():
+            return
+        if self.scan_worker is not None:
+            self.scan_worker.deleteLater()
+        self.refresh.setEnabled(False)
+        self.message.setText("Đang tìm camera và cổng USB…")
+        self.scan_worker = DiscoveryWorker(self)
+        self.scan_worker.found.connect(self.update_devices)
+        self.scan_worker.start()
+
+    def update_devices(self, cameras, ports, error=""):
+        selected_camera = self.fields["camera"].currentData()
+        selected_port = self.fields["port"].currentData()
+        self.cameras, self.ports = cameras, ports
+        camera, port = self.fields["camera"], self.fields["port"]
+        camera.clear()
+        camera.addItem("Chưa chọn camera" if cameras else "Không tìm thấy camera", None)
+        for item in cameras:
+            camera.addItem(item.name, item.identity)
+            camera.setItemData(camera.count()-1, item.name, Qt.ToolTipRole)
+        port.clear()
+        port.addItem("Chưa chọn cổng USB" if ports else "Không tìm thấy cổng USB", "")
+        for item in ports:
+            port.addItem(item.name, item.port)
+            port.setItemData(port.count()-1, item.name, Qt.ToolTipRole)
+        camera.setCurrentIndex(max(0, camera.findData(selected_camera)))
+        port.setCurrentIndex(max(0, port.findData(selected_port)))
+        self.refresh.setEnabled(True)
+        self.message.setText(error or f"Tìm thấy {len(cameras)} camera, {len(ports)} cổng. Chỉ thiết bị bạn chọn mới được mở.")
+
+    def request_connect(self):
+        try:
+            values = self.read_values()
+            if not values["camera_identity"] and not values["port"]:
+                raise ValueError("Hãy chọn camera hoặc cổng USB trước.")
+            if values["camera_identity"] and not any(item.identity == values["camera_identity"] for item in self.cameras):
+                raise ValueError("Camera đã lưu không còn hiện diện. Hãy làm mới và chọn thiết bị.")
+            if values["port"] and not any(item.port == values["port"] for item in self.ports):
+                raise ValueError("Cổng đã lưu không còn hiện diện. Hãy làm mới và chọn thiết bị.")
+        except ValueError as error:
+            self.message.setText(str(error))
+            return
+        self.values = values
+        self.applied.emit(values)
+        self.connect_requested.emit(values)
+        self.message.setText("Đang mở thiết bị đã chọn. Chưa có xác nhận firmware hay điều khiển relay.")

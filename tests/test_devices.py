@@ -1,0 +1,194 @@
+"""Kiểm tra phát hiện và lifecycle bằng mock, không mở phần cứng thật."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import cv2
+import numpy as np
+from PySide6.QtCore import QCoreApplication
+from vaa.config import validate_config
+from vaa.devices.discovery import CameraDevice, SerialDevice, discover_cameras, discover_serial_ports
+from vaa.devices.workers import CameraWorker, SerialWorker, DiscoveryWorker, DeviceConnections
+
+CAMERA = CameraDevice("200:cam-a", "USB Camera", 2, cv2.CAP_V4L2, "cam-a")
+PORT = SerialDevice("COM3", "USB Serial · COM3")
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_native_backend_metadata_without_video_capture(self):
+        info = SimpleNamespace(index=2, name="USB Camera", path="cam-a", backend=cv2.CAP_V4L2)
+        with patch("vaa.devices.discovery.sys.platform", "linux"), \
+             patch("vaa.devices.discovery.enumerate_cameras", return_value=[info, info]) as enumerate_mock, \
+             patch("vaa.devices.workers.cv2.VideoCapture") as capture:
+            result = discover_cameras()
+        enumerate_mock.assert_called_once_with(cv2.CAP_V4L2)
+        capture.assert_not_called()
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].identity, CAMERA.identity)
+
+    def test_serial_clone_and_unknown_devices_not_hidden_or_opened(self):
+        devices = [SimpleNamespace(device="COM3", description="USB-SERIAL CH340", vid=0x1a86, pid=0x7523),
+                   SimpleNamespace(device="COM4", description="n/a", vid=None, pid=None)]
+        with patch("vaa.devices.discovery.sys.platform", "win32"), \
+             patch("vaa.devices.discovery.list_ports.comports", return_value=devices), \
+             patch("vaa.devices.workers.serial.Serial") as connection:
+            result = discover_serial_ports()
+        connection.assert_not_called()
+        self.assertEqual([item.port for item in result], ["COM3", "COM4"])
+        self.assertIn("CH340", result[0].name)
+        self.assertIn("1A86:7523", result[0].name)
+
+    def test_linux_lists_usb_ports_without_uart_noise(self):
+        devices = [SimpleNamespace(device="/dev/ttyS0", description="UART", vid=None, pid=None),
+                   SimpleNamespace(device="/dev/ttyACM0", description="USB", vid=None, pid=None)]
+        with patch("vaa.devices.discovery.sys.platform", "linux"), \
+             patch("vaa.devices.discovery.list_ports.comports", return_value=devices):
+            self.assertEqual([item.port for item in discover_serial_ports()], ["/dev/ttyACM0"])
+
+    def test_partial_scan_failure_still_lists_serial(self):
+        worker = DiscoveryWorker()
+        found = []
+        worker.found.connect(lambda cameras, ports, error: found.append((cameras, ports, error)))
+        with patch("vaa.devices.workers.discover_cameras", side_effect=OSError("denied")), \
+             patch("vaa.devices.workers.discover_serial_ports", return_value=[PORT]):
+            worker.run()
+        self.assertEqual(found[0][0], [])
+        self.assertEqual(found[0][1], [PORT])
+        self.assertIn("denied", found[0][2])
+
+
+class WorkerTests(unittest.TestCase):
+    def test_camera_uses_selected_backend_latest_frame_and_release(self):
+        worker = CameraWorker(CAMERA, "640 × 480")
+        capture = Mock()
+        first, second = np.zeros((4, 8, 3), np.uint8), np.ones((4, 8, 3), np.uint8)
+        capture.isOpened.return_value = True
+        capture.read.side_effect = [(True, first), (True, second)]
+        status = []
+        worker.status.connect(lambda state, text: status.append((state, text)))
+        with patch("vaa.devices.workers.cv2.VideoCapture", return_value=capture) as opened, \
+             patch.object(worker, "isInterruptionRequested", side_effect=[False, False, True]), \
+             patch.object(worker, "msleep"):
+            worker.run()
+        opened.assert_called_once_with(CAMERA.index, CAMERA.backend)
+        capture.release.assert_called_once()
+        self.assertIs(worker.take_frame(), second)
+        self.assertIsNone(worker.take_frame())
+        self.assertEqual(status[0][0], "open")
+        self.assertIn("8 × 4", status[0][1])
+
+    def test_camera_disconnect_reports_failure_releases_resource(self):
+        worker = CameraWorker(CAMERA, "640 × 480")
+        capture = Mock()
+        capture.isOpened.return_value = True
+        capture.read.return_value = (False, None)
+        status = []
+        worker.status.connect(lambda state, text: status.append(state))
+        with patch("vaa.devices.workers.cv2.VideoCapture", return_value=capture), \
+             patch.object(worker, "isInterruptionRequested", return_value=False):
+            worker.run()
+        self.assertEqual(status, ["error"])
+        capture.release.assert_called_once()
+
+    def test_serial_opens_only_selected_port_never_writes_or_claims_ready(self):
+        worker = SerialWorker("COM3", "9600")
+        connection = Mock()
+        status = []
+        worker.status.connect(lambda state, text: status.append((state, text)))
+        with patch("vaa.devices.workers.serial.Serial", return_value=connection) as constructor, \
+             patch.object(worker, "isInterruptionRequested", side_effect=[False, True]), \
+             patch.object(worker, "msleep"):
+            worker.run()
+        constructor.assert_called_once_with(port=None, baudrate=9600, timeout=.1, write_timeout=.1)
+        self.assertEqual(connection.port, "COM3")
+        self.assertFalse(connection.dtr)
+        self.assertFalse(connection.rts)
+        connection.open.assert_called_once()
+        connection.close.assert_called_once()
+        connection.write.assert_not_called()
+        self.assertIn("chưa xác nhận", status[0][1])
+
+    def test_serial_busy_reports_error_without_writes(self):
+        worker = SerialWorker("COM3", "9600")
+        connection = Mock()
+        connection.open.side_effect = OSError("busy")
+        status = []
+        worker.status.connect(lambda state, text: status.append((state, text)))
+        with patch("vaa.devices.workers.serial.Serial", return_value=connection), \
+             patch.object(worker, "isInterruptionRequested", return_value=False):
+            worker.run()
+        self.assertEqual(status[0][0], "error")
+        connection.write.assert_not_called()
+        connection.close.assert_called_once()
+
+
+class ConnectionsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        self.manager = DeviceConnections()
+        self.manager.timer.stop()
+
+    def tearDown(self):
+        self.manager.timer.stop()
+
+    def test_missing_selection_cannot_open_from_json_index(self):
+        with patch("vaa.devices.workers.CameraWorker") as camera, patch("vaa.devices.workers.SerialWorker") as serial:
+            with self.assertRaises(ValueError):
+                self.manager.configure(validate_config({"camera_identity": CAMERA.identity}), [], [])
+            with self.assertRaises(ValueError):
+                self.manager.configure(validate_config({"port": "COM3"}), [], [])
+            camera.assert_not_called()
+            serial.assert_not_called()
+
+    def test_same_device_not_reopened_and_no_implicit_retry(self):
+        fake = Mock()
+        fake.isRunning.return_value = True
+        fake.isInterruptionRequested.return_value = False
+        values = validate_config({"camera_identity": CAMERA.identity})
+        with patch("vaa.devices.workers.CameraWorker", return_value=fake) as constructor:
+            self.manager.configure(values, [CAMERA], [])
+            self.manager.configure(values, [CAMERA], [])
+            self.assertEqual(constructor.call_count, 1)
+            fake.isRunning.return_value = False
+            self.manager.reconcile()
+            self.manager.reconcile()
+            self.assertEqual(constructor.call_count, 1)
+            self.manager.configure(values, [CAMERA], [])
+            self.assertEqual(constructor.call_count, 2)
+
+    def test_return_to_device_while_closing_restarts_after_exit(self):
+        previous, following = Mock(), Mock()
+        previous.isRunning.return_value = True
+        previous.isInterruptionRequested.return_value = False
+        values = validate_config({"camera_identity": CAMERA.identity})
+        with patch("vaa.devices.workers.CameraWorker", side_effect=[previous, following]) as constructor:
+            self.manager.configure(values, [CAMERA], [])
+            self.manager.disconnect()
+            previous.isInterruptionRequested.return_value = True
+            self.manager.configure(values, [CAMERA], [])
+            previous.isRunning.return_value = False
+            self.manager.reconcile()
+            self.assertEqual(constructor.call_count, 2)
+            self.assertIs(self.manager.workers["camera"], following)
+
+    def test_switch_waits_for_old_worker_and_drops_old_frames(self):
+        previous, following = Mock(), Mock()
+        previous.isRunning.return_value = True
+        following.isRunning.return_value = True
+        other = CameraDevice("200:cam-b", "Other", 4, cv2.CAP_V4L2, "cam-b")
+        with patch("vaa.devices.workers.CameraWorker", side_effect=[previous, following]) as constructor:
+            self.manager.configure(validate_config({"camera_identity": CAMERA.identity}), [CAMERA, other], [])
+            self.manager.configure(validate_config({"camera_identity": other.identity}), [CAMERA, other], [])
+            previous.requestInterruption.assert_called()
+            self.assertEqual(constructor.call_count, 1)
+            self.assertIsNone(self.manager.take_frame())
+            previous.isRunning.return_value = False
+            self.manager.reconcile()
+            self.assertEqual(constructor.call_count, 2)
+            self.assertIs(self.manager.workers["camera"], following)
+
+
+if __name__ == "__main__":
+    unittest.main()

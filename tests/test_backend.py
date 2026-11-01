@@ -1,5 +1,6 @@
 """Proof bằng ảnh/video tổng hợp; không phải benchmark camera thực tế."""
 import csv
+from contextlib import closing
 import json
 import sqlite3
 import subprocess
@@ -228,12 +229,12 @@ class ReplayTests(unittest.TestCase):
             with exported.open(encoding="utf-8-sig", newline="") as stream:
                 rows = list(csv.DictReader(stream))
             self.assertEqual(sum(row["kind"] == "detection" for row in rows), 4)
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM events WHERE kind='detection'").fetchone()[0], 4)
             second = replay(video, background, configuration(), database)
             self.assertNotEqual(result["session_id"], second["session_id"])
             self.assertEqual(result["counts"], second["counts"])
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM events WHERE kind='detection'").fetchone()[0], 8)
             old_bytes = config.read_bytes()
             bad = command.copy()

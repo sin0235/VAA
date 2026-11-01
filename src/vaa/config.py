@@ -8,7 +8,7 @@ from pathlib import Path
 
 COLORS = ("Đỏ", "Xanh dương", "Vàng")
 DEFAULTS = {
-    "camera": 0, "resolution": "1280 × 720", "port": "", "baud": "9600",
+    "camera": 0, "camera_identity": "", "resolution": "1280 × 720", "port": "", "baud": "9600",
     "x": 35, "y": 19, "width": 30, "height": 62,
     "area": 500, "frames": 3,
     "Đỏ": (170, 10, 100, 255, 70, 255),
@@ -29,7 +29,7 @@ def validate_config(values):
         raise ValueError(f"Khóa cấu hình không được hỗ trợ: {sorted(extra)}")
     result = copy.deepcopy(DEFAULTS)
     result.update(values)
-    bounds = {"camera": (0, 10), "x": (0, 100), "y": (0, 100),
+    bounds = {"camera": (0, 100000), "x": (0, 100), "y": (0, 100),
               "width": (1, 100), "height": (1, 100), "area": (1, 10000000),
               "frames": (1, 60), "background_delta": (1, 255), "exit_frames": (1, 60)}
     for key, (low, high) in bounds.items():
@@ -55,6 +55,8 @@ def validate_config(values):
     if not isinstance(result["port"], str) or len(result["port"]) > 256 or any(ord(c) < 32 for c in result["port"]):
         raise ValueError("Tên cổng Arduino không hợp lệ.")
     result["port"] = result["port"].strip()
+    if not isinstance(result["camera_identity"], str) or len(result["camera_identity"]) > 4096 or any(ord(c) < 32 for c in result["camera_identity"]):
+        raise ValueError("Mã thiết bị camera không hợp lệ.")
     for key in ("min_coverage", "min_margin"):
         value = result[key]
         if type(value) not in (int, float) or not 0 <= value <= 1:

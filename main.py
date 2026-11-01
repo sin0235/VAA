@@ -4,9 +4,10 @@ import csv
 import io
 from config_ui import Configuration
 from vaa.config import DEFAULTS
+from vaa.devices.workers import DeviceConnections
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QDateTime, QRectF, QPointF, QSize, QSaveFile, QIODevice
-from PySide6.QtGui import QIcon, QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QImage, QIcon, QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel,
     QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QSizePolicy, QFileDialog, QMessageBox)
@@ -62,9 +63,11 @@ def panel(title, subtitle="", icon=""):
 
 
 class CameraPreview(QWidget):
-    """Vẽ hình minh họa để xem bố cục, không phải ảnh camera."""
+    """Preview thật khi kết nối, hình minh họa trước khi chọn thiết bị."""
     def __init__(self):
         super().__init__()
+        self.image = None
+        self.source_state = "demo"
         self.roi = (35, 19, 30, 62)
         self.camera_index = 0
         self.preview_enabled = True
@@ -75,6 +78,23 @@ class CameraPreview(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor("#15263c"))
+        if self.source_state != "demo":
+            if self.image is not None and self.preview_enabled:
+                fitted = self.image.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                left = (self.width() - fitted.width()) / 2
+                top = (self.height() - fitted.height()) / 2
+                p.drawImage(QPointF(left, top), fitted)
+                x, y, width, height = self.roi
+                p.setPen(QPen(QColor("#63cfb3"), 2, Qt.DashLine))
+                p.drawRect(QRectF(left + x*fitted.width()/100, top + y*fitted.height()/100,
+                                 width*fitted.width()/100, height*fitted.height()/100))
+                text = "Camera trực tiếp · chưa bật nhận diện"
+            else:
+                text = "Đã ẩn hình camera" if not self.preview_enabled else "Đang mở camera…" if self.source_state == "opening" else "Camera chưa kết nối"
+            p.setPen(QColor("#ffffff"))
+            p.setFont(QFont("Inter", 10))
+            p.drawText(QRectF(12, 8, self.width()-24, 26), Qt.AlignLeft | Qt.AlignVCenter, text)
+            return
         scale = min(self.width() / 760, self.height() / 370)
         p.save()
         p.translate((self.width() - 760 * scale) / 2, (self.height() - 370 * scale) / 2)
@@ -209,7 +229,8 @@ class Window(QMainWindow):
         self.preview_toggle.clicked.connect(self.toggle_preview)
         c.addWidget(self.preview, 1)
         row = QHBoxLayout()
-        row.addWidget(label("●  Đỏ · hình minh họa", "redText"))
+        self.detection_label = label("●  Đỏ · hình minh họa", "redText")
+        row.addWidget(self.detection_label)
         row.addStretch()
         row.addWidget(self.preview_toggle)
         c.addLayout(row)
@@ -244,11 +265,15 @@ class Window(QMainWindow):
         devices, c = panel("Trạng thái thiết bị", icon="cpu")
         devices.setMinimumHeight(122)
         c.setSpacing(6)
-        for text in ("Camera", "Arduino Uno", "PLC FX3U"):
+        self.device_labels = {}
+        for text in ("Camera", "Arduino Uno R3", "PLC FX3U"):
             row = QHBoxLayout()
             row.addWidget(label("○  " + text))
             row.addStretch()
-            row.addWidget(label("Chưa kết nối", "connectionState"))
+            state = label("Chưa kết nối" if text != "PLC FX3U" else "Chưa có phản hồi", "connectionState")
+            state.setToolTip(state.text())
+            self.device_labels[text] = state
+            row.addWidget(state)
             c.addLayout(row)
         c.addStretch()
         operation.addWidget(devices, 1)
@@ -348,7 +373,8 @@ class Window(QMainWindow):
         configure.clicked.connect(self.open_configuration)
         row.addWidget(configure)
         row.addStretch()
-        row.addWidget(label("Chưa kết nối Arduino", "connectionState"))
+        self.usb_state = label("Chưa kết nối Arduino", "connectionState")
+        row.addWidget(self.usb_state)
         f.addLayout(row)
         outer.addWidget(footer)
         self.configuration_dialog = QDialog(self)
@@ -361,6 +387,15 @@ class Window(QMainWindow):
         self.configuration.applied.connect(self.apply_configuration)
         dialog_layout.addWidget(self.configuration)
         self.configuration.close_requested.connect(self.configuration_dialog.close)
+        self.connections = DeviceConnections(self)
+        self.connections.status.connect(self.device_status)
+        self.configuration.connect_requested.connect(self.connect_devices)
+        self.configuration.disconnect_requested.connect(self.connections.disconnect)
+        self.frame_timer = QTimer(self)
+        self.frame_timer.timeout.connect(self.update_camera_frame)
+        self.frame_timer.start(33)
+        self.closing = False
+        self.real_camera_mode = False
         self.applied_config = dict(DEFAULTS)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_clock)
@@ -368,6 +403,7 @@ class Window(QMainWindow):
         self.update_clock()
 
     def open_configuration(self):
+        self.configuration.refresh_devices()
         self.configuration_dialog.show()
         self.configuration_dialog.raise_()
         self.configuration_dialog.activateWindow()
@@ -376,6 +412,9 @@ class Window(QMainWindow):
         self.clock.setText(QDateTime.currentDateTime().toString("dd/MM/yyyy\nHH:mm:ss"))
 
     def set_running(self, running):
+        if self.real_camera_mode:
+            self.notice.setText("Camera đang xem trực tiếp. Chưa nối xử lý nhận diện thời gian thực hoặc điều khiển PLC.")
+            return
         self.start.setEnabled(not running)
         self.stop.setEnabled(True)
         self.status.setText("●  Đang chạy\nMinh họa" if running else "●  Đang dừng\nBản xem trước")
@@ -384,7 +423,8 @@ class Window(QMainWindow):
 
     def toggle_preview(self):
         self.preview.preview_enabled = not self.preview.preview_enabled
-        self.preview_toggle.setText("Ẩn hình minh họa" if self.preview.preview_enabled else "Hiện hình minh họa")
+        kind = "camera" if self.real_camera_mode else "hình minh họa"
+        self.preview_toggle.setText(("Ẩn " if self.preview.preview_enabled else "Hiện ") + kind)
         self.preview.update()
 
     def apply_configuration(self, values):
@@ -393,8 +433,65 @@ class Window(QMainWindow):
         self.preview.camera_index = values["camera"]
         self.preview.update()
         port = values["port"] or "Chưa chọn cổng"
-        self.connection_summary.setText(f"{port} · {values['baud']} baud · Camera {values['camera']}")
-        self.notice.setText("Đã cập nhật cấu hình bản xem trước • Chưa kết nối phần cứng.")
+        camera = next((item.name.split(" · ")[0] for item in self.configuration.cameras if item.identity == values["camera_identity"]), "Chưa chọn camera")
+        self.connection_summary.setText(f"Đã chọn: {port} · {camera}")
+        self.notice.setText("Đã cập nhật cấu hình. Nhấn Kết nối để mở hoặc đổi thiết bị đã chọn.")
+
+    def connect_devices(self, values):
+        try:
+            self.connections.configure(values, self.configuration.cameras, self.configuration.ports)
+        except ValueError as error:
+            self.notice.setText(str(error))
+
+    def device_status(self, kind, state, text):
+        target = self.device_labels["Camera" if kind == "camera" else "Arduino Uno R3"]
+        short = {"opening": "Đang mở…", "error": "Lỗi kết nối", "closed": "Chưa kết nối"}.get(state)
+        if short is None:
+            short = "Đang xem trực tiếp" if kind == "camera" else "USB mở · chưa xác nhận"
+        target.setText(short)
+        target.setToolTip(text)
+        if kind == "camera":
+            self.real_camera_mode = True
+            self.preview.source_state = state
+            self.preview.image = None
+            self.preview.update()
+            self.detection_label.setText("Chưa bật nhận diện")
+            self.preview_toggle.setText("Ẩn camera" if self.preview.preview_enabled else "Hiện camera")
+            self.start.setEnabled(False)
+            self.stop.setEnabled(False)
+            for value in self.count_labels:
+                value.setText("0")
+            self.total_count.setText("0")
+            self.table.setRowCount(0)
+            self.status.setText("Camera trực tiếp" if state == "open" else "Chưa sẵn sàng")
+        else:
+            self.usb_state.setText(short)
+            self.usb_state.setToolTip(text)
+        self.notice.setText(text)
+        self.configuration.message.setText(text)
+
+    def update_camera_frame(self):
+        frame = self.connections.take_frame()
+        if frame is not None:
+            height, width = frame.shape[:2]
+            self.preview.image = QImage(frame.data, width, height, frame.strides[0], QImage.Format_BGR888).copy()
+            self.preview.update()
+        if self.closing and not self.connections.busy() and not (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()):
+            self.close()
+
+    def closeEvent(self, event):
+        self.closing = True
+        self.configuration.refresh.setEnabled(False)
+        self.configuration.connect_button.setEnabled(False)
+        self.configuration_dialog.close()
+        self.connections.disconnect()
+        if self.connections.busy() or (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()):
+            self.notice.setText("Đang đóng thiết bị…")
+            event.ignore()
+            return
+        self.connections.timer.stop()
+        self.frame_timer.stop()
+        event.accept()
 
     def confirm_reset_counts(self):
         answer = QMessageBox.question(self, "Xóa bộ đếm", "Đưa các bộ đếm về 0? Nhật ký được giữ nguyên.",

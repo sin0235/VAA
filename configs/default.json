@@ -2,6 +2,7 @@
   "schema_version": 1,
   "values": {
     "camera": 0,
+    "camera_identity": "",
     "resolution": "1280 × 720",
     "port": "",
     "baud": "9600",
