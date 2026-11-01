@@ -75,3 +75,10 @@ Khi app báo lỗi, nhấn Stop để xác nhận dừng, xử lý vật đang d
 trống rồi mới Start. Lỗi nền/nhận diện cần lấy nền lại sau Stop. Không lấy nền để
 xóa lỗi khi đang STARTING/STOPPING/FAULT. Mất trạng thái cảm biến 1,5 giây cũng
 làm serial dừng và yêu cầu STOP; reconnect không tự chạy lại.
+
+## Lưu ý sau rà bảng I/O
+
+LOW/HIGH mô tả GPIO Uno, không phải mức tại PLC. INPUT_PULLUP có thể đọc trống
+khi dây cảm biến hở; snapshot không xác nhận cảm biến đã đấu đúng. Mất nguồn Uno
+không bảo đảm phát được xung STOP. Xem [bảng I/O đã rà](../../docs/IO_MAP.md) để
+phân biệt IN điều khiển, tiếp điểm relay, nhãn ladder DEMO và các phép đo còn thiếu.
