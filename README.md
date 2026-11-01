@@ -18,14 +18,14 @@ cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime 
 1. Mở Cấu hình hệ thống; chọn camera/cổng USB từ danh sách rồi Kết nối.
 2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
 3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
-4. Nhấn Start để bắt đầu nhận diện. Cần đủ frame trống trước lượt đầu và giữa các lượt.
-5. Stop dừng nhận diện nhưng giữ nhật ký. Xóa bộ đếm cần xác nhận và không xóa lịch sử.
+4. Chờ firmware Arduino xác nhận rồi nhấn Start. Cảm biến D7 mở lượt xử lý màu; cần đủ frame trống trước lượt đầu và giữa các lượt.
+5. Stop gửi xung STOP và dừng nhận diện nhưng giữ nhật ký. Xóa bộ đếm cần xác nhận và không xóa lịch sử.
 
 Chưa kết nối camera: khung ảnh trống với trạng thái chưa kết nối, tất cả bộ đếm
 bằng 0 và nhật ký rỗng. Không có ảnh mẫu, dữ liệu demo, confidence dựng sẵn hoặc
 nhánh giả lập trong luồng ứng dụng. Không tự mở camera trước khi người dùng chọn.
 
-Camera → xử lý từng frame → xác lập lượt → ghi SQLite → cập nhật bộ đếm/nhật ký.
+Cảm biến → Arduino → Windows; camera → nhận màu → ghi SQLite → gửi màu về Arduino → ACK xung relay.
 Preview giữ một frame mới nhất nhưng nhận diện xử lý các frame đọc được trước
 khi cập nhật preview. Một vật đứng yên không được tính liên tục theo từng frame.
 
@@ -44,8 +44,10 @@ tên live.sqlite3. Mỗi kết nối camera có phiên mới khi lấy nền; c�
 trong database. UI khởi động ở trạng thái mới, không tự nạp số đếm phiên cũ.
 Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không tự ghi hình camera.
 
-Mở cổng USB chỉ xác nhận cổng truy cập được, chưa xác nhận firmware. App chưa gửi
-lệnh Start/Stop/màu tới Arduino/relay/PLC; Start/Stop hiện điều khiển nhận diện.
+App xác nhận firmware bằng nonce, tự nạp Uno nếu chưa đúng firmware, rồi mới
+cho Start/Stop/màu. Mapping: D2 đỏ, D3 xanh dương, D4 vàng, D5 Start, D6 Stop;
+D7/D8 là đầu vào cảm biến vật thể. Relay kích LOW, xung 150 ms.
+Xem [hướng dẫn Windows](docs/WINDOWS.md) và [đấu dây/firmware](firmware/uno/README.md).
 Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
 
 Đã ghi nhận Uno R3, camera cao 35 cm, cách cảm biến đầu 5 cm và hai cảm biến cách
@@ -74,6 +76,7 @@ trong tests, không phải chế độ sử dụng app. Kiểm tra tổng hợp 
 
 ## Tài liệu
 
+- [Windows, camera, COM9 và debug](docs/WINDOWS.md)
 - [Backend, giới hạn và kết nối](docs/BACKEND.md)
 - [Kế hoạch phát triển](docs/PLAN.md)
 - [Các nội dung đã chốt và còn thiếu](docs/DECISIONS.md)

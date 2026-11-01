@@ -25,6 +25,27 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].identity, CAMERA.identity)
 
+    def test_windows_backends_keep_independent_indices(self):
+        def devices(backend):
+            index = 4 if backend == cv2.CAP_MSMF else 1
+            return [SimpleNamespace(index=index,name="USB Camera",path="usb-camera",backend=backend)]
+        with patch("vaa.devices.discovery.sys.platform","win32"), \
+             patch("vaa.devices.discovery.enumerate_cameras",side_effect=devices), \
+             patch("vaa.devices.workers.cv2.VideoCapture") as capture:
+            result = discover_cameras()
+        capture.assert_not_called()
+        self.assertEqual({(item.backend,item.index) for item in result},{(cv2.CAP_MSMF,4),(cv2.CAP_DSHOW,1)})
+        self.assertEqual(len({item.identity for item in result}),2)
+
+    def test_windows_msmf_failure_preserves_directshow_list(self):
+        info = SimpleNamespace(index=1,name="USB Camera",path="usb-camera",backend=cv2.CAP_DSHOW)
+        with patch("vaa.devices.discovery.sys.platform","win32"), \
+             patch("vaa.devices.discovery.enumerate_cameras",side_effect=[OSError("MSMF unavailable"),[info]]):
+            result = discover_cameras()
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0].backend,cv2.CAP_DSHOW)
+        self.assertIn("DirectShow",result[0].name)
+
     def test_serial_clone_and_unknown_devices_not_hidden_or_opened(self):
         devices = [SimpleNamespace(device="COM3", description="USB-SERIAL CH340", vid=0x1a86, pid=0x7523),
                    SimpleNamespace(device="COM4", description="n/a", vid=None, pid=None)]
@@ -89,36 +110,33 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status, ["error"])
         capture.release.assert_called_once()
 
-    def test_serial_opens_only_selected_port_never_writes_or_claims_ready(self):
-        worker = SerialWorker("COM3", "9600")
-        connection = Mock()
+    def test_serial_busy_reports_error(self):
+        worker = SerialWorker("COM9", "9600")
         status = []
-        worker.status.connect(lambda state, text: status.append((state, text)))
-        with patch("vaa.devices.workers.serial.Serial", return_value=connection) as constructor, \
-             patch.object(worker, "isInterruptionRequested", side_effect=[False, True]), \
-             patch.object(worker, "msleep"):
-            worker.run()
-        constructor.assert_called_once_with(port=None, baudrate=9600, timeout=.1, write_timeout=.1)
-        self.assertEqual(connection.port, "COM3")
-        self.assertFalse(connection.dtr)
-        self.assertFalse(connection.rts)
-        connection.open.assert_called_once()
-        connection.close.assert_called_once()
-        connection.write.assert_not_called()
-        self.assertIn("chưa xác nhận", status[0][1])
-
-    def test_serial_busy_reports_error_without_writes(self):
-        worker = SerialWorker("COM3", "9600")
-        connection = Mock()
-        connection.open.side_effect = OSError("busy")
-        status = []
-        worker.status.connect(lambda state, text: status.append((state, text)))
-        with patch("vaa.devices.workers.serial.Serial", return_value=connection), \
-             patch.object(worker, "isInterruptionRequested", return_value=False):
+        worker.status.connect(lambda state, text: status.append((state,text)))
+        with patch("vaa.devices.workers.serial.Serial", side_effect=OSError("busy")):
             worker.run()
         self.assertEqual(status[0][0], "error")
-        connection.write.assert_not_called()
-        connection.close.assert_called_once()
+        self.assertIn("busy", status[0][1])
+
+    def test_serial_requires_firmware_before_commands(self):
+        worker = SerialWorker("COM9", "9600")
+        with self.assertRaises(ValueError):
+            worker.submit("START")
+        worker.ready = True
+        worker.submit("RED", 12)
+        self.assertEqual(worker.commands.get_nowait(), ("RED",12))
+        worker.submit("STOP")
+        self.assertTrue(worker.stop_requested.is_set())
+
+    def test_serial_rejects_wrong_baud(self):
+        worker = SerialWorker("COM9", "115200")
+        states = []
+        worker.status.connect(lambda state,text: states.append(state))
+        with patch("vaa.devices.workers.serial.Serial") as connection:
+            worker.run()
+        connection.assert_not_called()
+        self.assertEqual(states,["error"])
 
 
 class ConnectionsTests(unittest.TestCase):

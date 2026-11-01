@@ -70,6 +70,21 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(self.runtime.journal.rows()),before+1)
         self.assertEqual(sum(self.runtime.journal.counts().values()),0)
 
+    def test_sensor_gate_does_not_count_without_trigger(self):
+        self.runtime.calibrate(frame())
+        self.runtime.start()
+        self.runtime.session.sensor_required = True
+        self.feed(frame(), 2)
+        self.assertFalse(self.feed(frame((0,0,255)), 3))
+        self.assertEqual(sum(self.runtime.journal.counts().values()), 0)
+        self.feed(frame(), 2)
+        self.runtime.session.sensor_pending = True
+        events = self.feed(frame((255,0,0)), 3)
+        self.assertEqual(len(events), 1)
+        self.assertFalse(self.runtime.session.sensor_pending)
+        self.feed(frame(), 2)
+        self.assertFalse(self.feed(frame((0,0,255)), 3))
+
     def test_recalibration_while_running_rejected_and_idle_preserves_count(self):
         self.runtime.calibrate(frame())
         self.runtime.start()

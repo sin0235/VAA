@@ -1,10 +1,16 @@
-"""Biểu mẫu cấu hình UI; chưa mở camera hay cổng serial."""
-from PySide6.QtCore import Signal, Qt
+"""Cấu hình và thao tác kết nối thiết bị thật."""
+import logging
+import sys
+from PySide6.QtCore import Signal, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QFrame, QSpinBox, QComboBox, QLabel, QPushButton, QFileDialog)
 
 from vaa.config import DEFAULTS, load_config, save_config, validate_config
 from vaa.devices.workers import DiscoveryWorker
+from vaa.diagnostics import log_path
+
+log = logging.getLogger("vaa.ui.configuration")
 
 
 def settings_card(title):
@@ -40,7 +46,7 @@ class Configuration(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-        note = QLabel("Chọn camera và cổng USB từ danh sách, rồi nhấn Kết nối. App không gửi tín hiệu điều khiển relay.")
+        note = QLabel("Chọn camera và Uno. App tự xác nhận/nạp firmware; xem sơ đồ D2–D8 trước khi đấu dây.")
         note.setObjectName("notice")
         note.setWordWrap(True)
         note.setFixedHeight(42)
@@ -60,7 +66,7 @@ class Configuration(QWidget):
         port.addItem("Chưa chọn cổng USB", "")
         self.fields["port"] = port
         self.add_field(form, "Vi điều khiển · Arduino Uno R3", port, 1, 0)
-        self.combo(form, "Baud rate", "baud", ["9600", "19200", "38400", "57600", "115200"], 1, 1)
+        self.combo(form, "Baud rate", "baud", ["9600"], 1, 1)
         device_actions = QHBoxLayout()
         device_actions.setSpacing(8)
         self.refresh = QPushButton("Làm mới")
@@ -131,6 +137,14 @@ class Configuration(QWidget):
         self.save_button = QPushButton("Lưu JSON")
         self.save_button.clicked.connect(self.choose_save)
         buttons.addWidget(self.save_button)
+        self.debug_log = QPushButton("Mở log")
+        self.debug_log.setToolTip(str(log_path()))
+        self.debug_log.clicked.connect(self.open_log)
+        buttons.addWidget(self.debug_log)
+        if sys.platform == "win32":
+            permissions = QPushButton("Quyền camera")
+            permissions.clicked.connect(self.open_camera_permissions)
+            buttons.addWidget(permissions)
         buttons.addStretch()
         self.close_button = QPushButton("Đóng")
         self.close_button.clicked.connect(self.close_requested.emit)
@@ -286,6 +300,20 @@ class Configuration(QWidget):
             self.message.setText(str(error))
             return
         self.values = values
+        log.info("ui.connect.request camera=%s port=%s",values["camera_identity"],values["port"])
         self.applied.emit(values)
         self.connect_requested.emit(values)
-        self.message.setText("Đang mở thiết bị đã chọn. Chưa có xác nhận firmware hay điều khiển relay.")
+        self.message.setText("Đang mở thiết bị; Arduino sẽ được xác nhận hoặc tự nạp firmware hệ thống.")
+
+    def open_log(self):
+        path = log_path()
+        if not path.is_file():
+            self.message.setText(f"Chưa có file log. Chạy app bằng --debug. Đường dẫn: {path}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.message.setText(f"Không mở được bằng ứng dụng mặc định: {path}")
+
+    def open_camera_permissions(self):
+        log.info("ui.camera_permissions.open")
+        if not QDesktopServices.openUrl(QUrl("ms-settings:privacy-webcam")):
+            self.message.setText("Mở Settings > Privacy & security > Camera, bật quyền cho desktop apps.")

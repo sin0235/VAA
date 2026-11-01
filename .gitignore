@@ -26,3 +26,8 @@ build/
 *.sqlite3-shm
 cau-hinh.json
 nhat-ky.csv
+
+# Log chẩn đoán cục bộ
+*.log
+*.log.*
+diagnostics.json

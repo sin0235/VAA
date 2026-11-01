@@ -1,0 +1,84 @@
+"""Giao thức firmware Uno có phiên, ID và phản hồi khớp lệnh."""
+import re
+
+FIRMWARE_VERSION = "2.0.0"
+ACTIONS = ("START", "STOP", "RED", "BLUE", "YELLOW")
+
+
+class FirmwareHandshake:
+    def __init__(self, nonce, now):
+        if not re.fullmatch(r"[0-9a-f]{16}", nonce):
+            raise ValueError("Nonce firmware không hợp lệ.")
+        self.nonce = nonce
+        self.deadline = now + 5
+        self.next_send = now
+        self.verified = False
+        self.buffer = bytearray()
+        self.discarding = False
+
+    def request(self, now):
+        if self.verified or now >= self.deadline or now < self.next_send:
+            return None
+        self.next_send = now + .5
+        return f"VAA_HELLO {self.nonce}\n".encode("ascii")
+
+    def feed(self, data):
+        expected = f"VAA_READY {FIRMWARE_VERSION} {self.nonce} CONTROL_5".encode("ascii")
+        for byte in data:
+            if byte == 10:
+                if not self.discarding and bytes(self.buffer).rstrip(b"\r") == expected:
+                    self.verified = True
+                self.buffer.clear()
+                self.discarding = False
+            elif not self.discarding:
+                if len(self.buffer) >= 64:
+                    self.buffer.clear()
+                    self.discarding = True
+                else:
+                    self.buffer.append(byte)
+        return self.verified
+
+    def timed_out(self, now):
+        return not self.verified and now >= self.deadline
+
+
+class LineDecoder:
+    def __init__(self):
+        self.buffer = bytearray()
+        self.discarding = False
+
+    def feed(self, data):
+        lines = []
+        for byte in data:
+            if byte == 10:
+                if not self.discarding:
+                    lines.append(bytes(self.buffer).rstrip(b"\r"))
+                self.buffer.clear()
+                self.discarding = False
+            elif not self.discarding:
+                if len(self.buffer) >= 96:
+                    self.buffer.clear()
+                    self.discarding = True
+                else:
+                    self.buffer.append(byte)
+        return lines
+
+
+def command_packet(nonce, command_id, action):
+    if not re.fullmatch(r"[0-9a-f]{16}",nonce) or type(command_id) is not int or not 1 <= command_id <= 2147483647 or action not in ACTIONS:
+        raise ValueError("Lệnh firmware không hợp lệ.")
+    return f"VAA_CMD {nonce} {command_id} {action}\n".encode("ascii")
+
+
+def parse_reply(line, nonce):
+    fields = line.split()
+    if len(fields)!=4 or fields[0] not in (b"VAA_ACK",b"VAA_ERR") or fields[1]!=nonce.encode("ascii") or not fields[2].isdigit():
+        return None
+    command_id = int(fields[2])
+    if not 1 <= command_id <= 2147483647:
+        return None
+    try:
+        value = fields[3].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    return fields[0].decode("ascii"), command_id, value

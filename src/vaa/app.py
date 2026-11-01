@@ -12,6 +12,8 @@ class RecognitionSession:
         self.tracker = PassageTracker(self.config["frames"], self.config["exit_frames"])
         self.journal = journal
         self.state = "stopped"
+        self.sensor_required = False
+        self.sensor_pending = False
         self.last_frame = -1
         self.last_media_ms = -1.0
 
@@ -26,6 +28,7 @@ class RecognitionSession:
             self.state = "fault"
             raise
         self.tracker.block_until_clear()
+        self.sensor_pending = False
         self.state = "running"
 
     def stop(self):
@@ -50,8 +53,9 @@ class RecognitionSession:
             result = self.detector.detect(frame)
             passage = self.tracker.update(result)
             self.last_frame, self.last_media_ms = frame_index, media_ms
-            if self.state != "running" or passage is None:
+            if self.state != "running" or passage is None or (self.sensor_required and not self.sensor_pending):
                 return result, None
+            self.sensor_pending = False
             event_id = self.journal.record("detection", frame_index=frame_index, media_ms=media_ms, detection=passage)
             return result, event_id
         except Exception as error:
