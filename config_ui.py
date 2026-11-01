@@ -110,7 +110,7 @@ class Configuration(QWidget):
                 field.setFixedHeight(36)
                 self.colors[color].append(field)
                 color_grid.addWidget(field, row, col + 1)
-        explanation = QLabel("H: 0–179; S/V: 0–255. Khi H min > H max, khoảng màu đi qua mốc 0 (dùng cho đỏ). Confidence hiện là số mẫu, chưa có công thức đo.")
+        explanation = QLabel("H: 0–179; S/V: 0–255. Khi H min > H max, khoảng màu đi qua mốc 0 (dùng cho đỏ). Confidence là tỷ lệ màu trên vùng vật, không phải xác suất ML.")
         explanation.setObjectName("muted")
         explanation.setWordWrap(True)
         color_grid.addWidget(explanation, 4, 0, 1, 7)
@@ -195,7 +195,7 @@ class Configuration(QWidget):
 
     def restore_defaults(self):
         self.set_values(DEFAULTS)
-        self.message.setText("Đã điền mặc định. Nhấn Áp dụng để cập nhật bản xem trước.")
+        self.message.setText("Đã điền mặc định. Nhấn Áp dụng để cập nhật cấu hình.")
 
     def read_values(self):
         values = self.values.copy()
@@ -218,7 +218,7 @@ class Configuration(QWidget):
             return
         self.values = values
         self.applied.emit(values)
-        self.message.setText("Đã áp dụng cấu hình. Backend offline có thể dùng JSON đã lưu.")
+        self.message.setText("Đã áp dụng cấu hình. Kết nối lại và lấy nền mới nếu thay đổi nhận diện.")
 
     def choose_load(self):
         path, _ = QFileDialog.getOpenFileName(self, "Mở cấu hình", "", "JSON (*.json)")
@@ -229,7 +229,7 @@ class Configuration(QWidget):
         except (OSError, ValueError) as error:
             self.message.setText(f"Không mở được cấu hình: {error}")
             return
-        self.message.setText("Đã mở file. Nhấn Áp dụng để cập nhật bản xem trước.")
+        self.message.setText("Đã mở file. Nhấn Áp dụng để cập nhật cấu hình.")
 
     def choose_save(self):
         path, _ = QFileDialog.getSaveFileName(self, "Lưu cấu hình", "cau-hinh.json", "JSON (*.json)")

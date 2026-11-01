@@ -58,7 +58,7 @@ class DiscoveryTests(unittest.TestCase):
 
 class WorkerTests(unittest.TestCase):
     def test_camera_uses_selected_backend_latest_frame_and_release(self):
-        worker = CameraWorker(CAMERA, "640 × 480")
+        worker = CameraWorker(CAMERA, validate_config({"resolution":"640 × 480"}), ":memory:")
         capture = Mock()
         first, second = np.zeros((4, 8, 3), np.uint8), np.ones((4, 8, 3), np.uint8)
         capture.isOpened.return_value = True
@@ -71,13 +71,13 @@ class WorkerTests(unittest.TestCase):
             worker.run()
         opened.assert_called_once_with(CAMERA.index, CAMERA.backend)
         capture.release.assert_called_once()
-        self.assertIs(worker.take_frame(), second)
+        self.assertIs(worker.take_frame().image, second)
         self.assertIsNone(worker.take_frame())
         self.assertEqual(status[0][0], "open")
         self.assertIn("8 × 4", status[0][1])
 
     def test_camera_disconnect_reports_failure_releases_resource(self):
-        worker = CameraWorker(CAMERA, "640 × 480")
+        worker = CameraWorker(CAMERA, validate_config({"resolution":"640 × 480"}), ":memory:")
         capture = Mock()
         capture.isOpened.return_value = True
         capture.read.return_value = (False, None)

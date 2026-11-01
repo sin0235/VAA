@@ -1,6 +1,6 @@
 # Backend VAA
 
-Package cài qua `uv sync --locked`; chạy `uv run python -m vaa.replay --help`.
-Đã có config.py, app.py, journal.py, replay.py và vision/.
-UI hiện vẫn ở main.py/config_ui.py, chưa di chuyển hay nối pipeline nhận diện.
-Xem ../../docs/BACKEND.md qua tài liệu ở gốc dự án.
+Chạy bằng uv sync --locked và uv run python main.py.
+live.py nối session/detector/journal trên worker camera; replay.py xử lý video offline.
+UI ở main.py/config_ui.py chỉ hiển thị frame và sự kiện thật; ui/export.py xuất CSV.
+Xem docs/BACKEND.md ở gốc dự án.

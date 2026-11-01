@@ -21,7 +21,7 @@ class RecognitionSession:
         if self.state == "running":
             return
         try:
-            self.journal.record("start", reason="Bắt đầu nhận diện offline; không phát tín hiệu.")
+            self.journal.record("start", reason="Bắt đầu nhận diện; không phát tín hiệu điều khiển.")
         except Exception:
             self.state = "fault"
             raise

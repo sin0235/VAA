@@ -1,43 +1,59 @@
 # VAA Color Sorter
 
-Ứng dụng desktop cho mô hình phân loại sản phẩm theo màu sắc bằng camera,
-Arduino Uno và PLC. Không sử dụng cảm biến màu.
+App desktop nhận màu đỏ, xanh dương/cyan và vàng từ camera, dùng OpenCV và PySide6.
+Nền băng tải xanh lá; không sử dụng cảm biến màu.
 
-Hiện có giao diện PySide6 và backend nhận màu offline. Backend nhận màu chưa được nối
-với màn hình giám sát: trước khi chọn thiết bị, hình và số liệu là minh họa;
-sau khi mở camera chỉ hiển thị preview thật, chưa có kết quả nhận diện realtime.
-Đã có tự liệt kê camera/cổng USB và preview camera trực tiếp. Không có lệnh
-điều khiển Arduino, relay hoặc PLC.
-
-## Cài đặt và chạy
-
-Dự án dùng uv, có uv.lock và .python-version. Đã kiểm tra trên Python 3.14.6/Linux.
+## Chạy
 
 ```bash
 uv sync --locked
 uv run python main.py
 ```
 
-Màn hình chính không cuộn, tối thiểu 1280 × 800. Cấu hình mở trong cửa sổ riêng;
-ngưỡng ROI/HSV được kiểm tra chung với backend, có thể mở/lưu JSON có phiên bản.
-Start/Stop và xóa bộ đếm trên UI vẫn tác động vào phần minh họa.
-Trong cấu hình, chọn tên camera/cổng USB rồi Kết nối; không nhập camera index/COM.
-Khi camera thật được mở, app bỏ dữ liệu mẫu và khóa Start/Stop minh họa.
-USB mở chỉ là kết nối cổng, chưa xác nhận firmware hay điều khiển relay.
+Môi trường đã kiểm tra: Python 3.14.6/Linux. Màn hình chính một trang không cuộn,
+cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime Windows.
 
-Theo ảnh mô hình được cung cấp, bộ màu mặc định là đỏ, xanh dương/cyan và vàng;
-nền băng tải là xanh lá. Đây là cấu hình khởi đầu, chưa hiệu chỉnh với camera thật.
+## Luồng sử dụng thật
 
-## Backend đã có
+1. Mở Cấu hình hệ thống; chọn camera/cổng USB từ danh sách rồi Kết nối.
+2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
+3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
+4. Nhấn Start để bắt đầu nhận diện. Cần đủ frame trống trước lượt đầu và giữa các lượt.
+5. Stop dừng nhận diện nhưng giữ nhật ký. Xóa bộ đếm cần xác nhận và không xóa lịch sử.
 
-- Nhận màu HSV trên vùng vật so với ảnh nền trống, có unknown và score rõ nghĩa.
-- Ổn định theo chuỗi frame, mỗi lượt một sự kiện, chống lặp khi vật đứng yên.
-- Điều phối stopped/running/fault; Stop/restart không đếm lại vật đang nằm sẵn.
-- Nhật ký SQLite, bộ đếm theo phiên, reset giữ lịch sử, xuất CSV UTF-8.
-- Replay video local qua CLI; không truy cập serial hay tự bật camera.
+Chưa kết nối camera: khung ảnh trống với trạng thái chưa kết nối, tất cả bộ đếm
+bằng 0 và nhật ký rỗng. Không có ảnh mẫu, dữ liệu demo, confidence dựng sẵn hoặc
+nhánh giả lập trong luồng ứng dụng. Không tự mở camera trước khi người dùng chọn.
 
-Cần video và ảnh nền trống cùng camera/kích thước. Lệnh ví dụ sau chỉ chạy sau khi
-người dùng đặt dữ liệu thực vào các đường dẫn tương ứng:
+Camera → xử lý từng frame → xác lập lượt → ghi SQLite → cập nhật bộ đếm/nhật ký.
+Preview giữ một frame mới nhất nhưng nhận diện xử lý các frame đọc được trước
+khi cập nhật preview. Một vật đứng yên không được tính liên tục theo từng frame.
+
+Confidence là tỷ lệ pixel khớp màu trong mask vật, không phải xác suất ML đã
+hiệu chuẩn. Màu không đủ rõ trả Không rõ. Bảng hiển thị tối đa 5 lượt gần nhất;
+Xuất CSV lấy toàn bộ sự kiện của phiên đang hiển thị, kể cả sau khi ngắt camera.
+
+Mất camera: dừng đọc/xử lý, xóa ảnh cuối, khóa Start/Stop; giữ kết quả đã ghi.
+Đổi ROI/HSV/nguồn ảnh sẽ yêu cầu kết nối và lấy nền lại. Lỗi nhiều vật trong ROI
+dừng nhận diện, vẫn giữ camera preview và cho lấy nền mới.
+
+## Nhật ký và phần cứng
+
+SQLite lưu trong thư mục dữ liệu ứng dụng của hệ điều hành qua QStandardPaths,
+tên live.sqlite3. Mỗi kết nối camera có phiên mới khi lấy nền; các phiên cũ vẫn
+trong database. UI khởi động ở trạng thái mới, không tự nạp số đếm phiên cũ.
+Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không tự ghi hình camera.
+
+Mở cổng USB chỉ xác nhận cổng truy cập được, chưa xác nhận firmware. App chưa gửi
+lệnh Start/Stop/màu tới Arduino/relay/PLC; Start/Stop hiện điều khiển nhận diện.
+Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
+
+Đã ghi nhận Uno R3, camera cao 35 cm, cách cảm biến đầu 5 cm và hai cảm biến cách
+nhau 10 cm. Chưa tính thời điểm gạt khi chưa biết tốc độ/chiều băng tải và trigger.
+
+## Replay offline và kiểm tra
+
+Với video và ảnh nền trống cùng kích thước do người dùng chuẩn bị:
 
 ```bash
 uv run python -m vaa.replay data/raw/video.avi \
@@ -45,39 +61,25 @@ uv run python -m vaa.replay data/raw/video.avi \
   --config configs/default.json \
   --database artifacts/logs/replay.sqlite3 \
   --csv artifacts/logs/replay.csv
-```
 
-Score HSV là tỷ lệ màu trên mask vật, không phải xác suất ML đã hiệu chuẩn.
-Baseline hiện chỉ hỗ trợ tối đa một vật trong ROI và đủ frame trống giữa lượt.
-Chưa có bằng chứng về độ chính xác/tốc độ trên băng tải thật.
-
-## Kiểm tra
-
-```bash
 uv run python -m unittest discover -s tests -v
 QT_QPA_PLATFORM=offscreen uv run python check_ui.py
 ```
 
-Backend được kiểm tra bằng ảnh/video tổng hợp, gồm replay CLI thật, đọc lại
-SQLite/CSV, màu đỏ qua mốc 0, cyan, unknown, hai lượt cùng màu, Stop, lỗi cấu hình
-và lỗi ghi file. UI được kiểm tra ở hai kích thước, không tab/scroll, căn hàng,
-font, SVG và logo trong suốt. Chưa có kiểm thử phần cứng.
+Video kiểm thử là dữ liệu tổng hợp. Bài kiểm tra UI đọc video bằng OpenCV thật,
+chạy worker/nhận diện/SQLite/CSV thật, không thay thế I/O trong bài đó. Các unit
+test thiết bị vẫn có mock để kiểm tra lỗi cổng/driver có kiểm soát; mock chỉ nằm
+trong tests, không phải chế độ sử dụng app. Kiểm tra tổng hợp không phải benchmark
+độ chính xác hay tốc độ của mô hình băng tải thực tế.
 
 ## Tài liệu
 
-- [Backend và cách replay](docs/BACKEND.md)
-- [Kế hoạch triển khai](docs/PLAN.md)
-- [Đã chốt và còn cần xác nhận](docs/DECISIONS.md)
-- [Thu thập và đánh giá dữ liệu](docs/DATASET.md)
+- [Backend, giới hạn và kết nối](docs/BACKEND.md)
+- [Kế hoạch phát triển](docs/PLAN.md)
+- [Các nội dung đã chốt và còn thiếu](docs/DECISIONS.md)
+- [Quy ước dữ liệu](docs/DATASET.md)
 
-Mã backend trong src/vaa; UI hiện vẫn ở main.py/config_ui.py. Data raw, trọng số
-và kết quả chạy không được commit mặc định. Dependency do pyproject.toml/uv.lock
-quản lý; requirements.txt giữ cùng các phiên bản trực tiếp để tham khảo.
-
-Logo, báo cáo nguồn và thông tin sinh viên được giữ trong repo private; không
-mặc định cấp giấy phép tái sử dụng các tài sản đó. Font Inter có giấy phép trong
-assets/fonts/LICENSE.txt, icon SVG trong assets/icons.
-
-Thông số mô hình đã được cung cấp: Uno R3, camera cao 35 cm, cách cảm biến đầu
-5 cm, hai cảm biến cách nhau 10 cm. Chưa dùng để tính thời điểm gạt vì chiều chạy,
-tốc độ băng tải và trigger chưa được xác nhận. Xem docs/DECISIONS.md.
+Mã backend trong src/vaa; UI trong main.py/config_ui.py. Dependency do
+pyproject.toml/uv.lock quản lý. Dữ liệu gốc, model và kết quả chạy không commit
+mặc định. Logo/báo cáo nguồn/thông tin sinh viên nằm trong repo private; không
+mặc định cấp phép tái sử dụng. Inter kèm giấy phép trong assets/fonts/LICENSE.txt.

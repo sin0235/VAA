@@ -1,3 +1,4 @@
-# src/vaa/ui
+# UI
 
-Giao diện Qt; dự kiến chuyển Window, CameraPreview và Configuration vào đây khi bắt đầu bước tổ chức mã nguồn.
+export.py xuất nhật ký SQLite trên worker. Window và CameraPreview hiện ở main.py,
+biểu mẫu ở config_ui.py. Ứng dụng không còn dữ liệu minh họa.

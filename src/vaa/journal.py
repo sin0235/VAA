@@ -2,6 +2,8 @@
 import csv
 import io
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from datetime import datetime, timezone
 from uuid import uuid4
 from vaa.config import COLORS, atomic_write
@@ -25,6 +27,7 @@ class Journal:
                     media_ms REAL, label TEXT, score REAL, score_type TEXT,
                     reason TEXT NOT NULL, config_hash TEXT NOT NULL)""")
                 self.connection.execute("PRAGMA user_version=1")
+                self.connection.execute("CREATE INDEX IF NOT EXISTS events_session_kind_id ON events(session_id,kind,id)")
         except Exception:
             self.connection.close()
             raise
@@ -54,12 +57,15 @@ class Journal:
     def rows(self):
         return self.connection.execute("SELECT * FROM events WHERE session_id=? ORDER BY id", (self.session_id,)).fetchall()
 
-    def export_csv(self, path):
-        columns = [item[1] for item in self.connection.execute("PRAGMA table_info(events)")]
+    def event(self, event_id):
+        return self.connection.execute("SELECT * FROM events WHERE session_id=? AND id=?", (self.session_id, event_id)).fetchone()
+
+    @staticmethod
+    def _write_csv(path, columns, rows):
         buffer = io.StringIO(newline="")
         writer = csv.writer(buffer)
         writer.writerow(columns)
-        for row in self.rows():
+        for row in rows:
             values = []
             for value in row:
                 if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
@@ -67,6 +73,21 @@ class Journal:
                 values.append(value)
             writer.writerow(values)
         atomic_write(path, buffer.getvalue().encode("utf-8-sig"))
+
+    def export_csv(self, path):
+        columns = [item[1] for item in self.connection.execute("PRAGMA table_info(events)")]
+        self._write_csv(path, columns, self.rows())
+
+    @staticmethod
+    def export_saved_session(database, session_id, path):
+        database, target = Path(database).resolve(), Path(path).resolve()
+        if target == database or str(target) in {str(database)+suffix for suffix in ("-journal", "-wal", "-shm")}:
+            raise ValueError("Không được ghi CSV đè lên cơ sở dữ liệu nhật ký.")
+        with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as connection:
+            if connection.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise ValueError("Schema nhật ký không được hỗ trợ.")
+            cursor = connection.execute("SELECT * FROM events WHERE session_id=? ORDER BY id", (session_id,))
+            Journal._write_csv(target, [item[0] for item in cursor.description], cursor)
 
     def close(self):
         self.connection.close()

@@ -1,25 +1,18 @@
-"""Giao diện desktop; không truy cập camera, serial hay phần cứng."""
+"""Giao diện camera thật và nhận màu; chưa phát tín hiệu relay."""
 import sys
-import csv
-import io
+from datetime import datetime
 from config_ui import Configuration
-from vaa.config import DEFAULTS
+from vaa.config import DEFAULTS, validate_config
 from vaa.devices.workers import DeviceConnections
+from vaa.ui.export import ExportWorker
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QDateTime, QRectF, QPointF, QSize, QSaveFile, QIODevice
-from PySide6.QtGui import QImage, QIcon, QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import Qt, QTimer, QDateTime, QRectF, QPointF, QSize
+from PySide6.QtGui import QImage, QIcon, QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel,
     QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QSizePolicy, QFileDialog, QMessageBox)
 
 ROOT = Path(__file__).resolve().parent
-DEMO_DETECTIONS = [
-    ("10:32:15", "Đỏ", 98.6),
-    ("10:32:22", "Xanh dương", 97.2),
-    ("10:32:30", "Vàng", 96.8),
-    ("10:32:37", "Đỏ", 99.1),
-    ("10:32:45", "Xanh dương", 98.3),
-]
 
 
 def confidence_text(value):
@@ -63,100 +56,55 @@ def panel(title, subtitle="", icon=""):
 
 
 class CameraPreview(QWidget):
-    """Preview thật khi kết nối, hình minh họa trước khi chọn thiết bị."""
+    """Chỉ hiển thị frame và kết quả thật; không có ảnh thay thế."""
     def __init__(self):
         super().__init__()
         self.image = None
-        self.source_state = "demo"
+        self.detection = None
+        self.source_state = "closed"
         self.roi = (35, 19, 30, 62)
-        self.camera_index = 0
         self.preview_enabled = True
         self.setMinimumSize(360, 170)
-        self.setAccessibleName("Khung camera minh họa với sản phẩm màu đỏ")
+        self.setAccessibleName("Hình ảnh camera và vùng nhận diện")
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor("#15263c"))
-        if self.source_state != "demo":
-            if self.image is not None and self.preview_enabled:
-                fitted = self.image.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                left = (self.width() - fitted.width()) / 2
-                top = (self.height() - fitted.height()) / 2
-                p.drawImage(QPointF(left, top), fitted)
-                x, y, width, height = self.roi
-                p.setPen(QPen(QColor("#63cfb3"), 2, Qt.DashLine))
-                p.drawRect(QRectF(left + x*fitted.width()/100, top + y*fitted.height()/100,
-                                 width*fitted.width()/100, height*fitted.height()/100))
-                text = "Camera trực tiếp · chưa bật nhận diện"
-            else:
-                text = "Đã ẩn hình camera" if not self.preview_enabled else "Đang mở camera…" if self.source_state == "opening" else "Camera chưa kết nối"
-            p.setPen(QColor("#ffffff"))
-            p.setFont(QFont("Inter", 10))
-            p.drawText(QRectF(12, 8, self.width()-24, 26), Qt.AlignLeft | Qt.AlignVCenter, text)
+        if self.image is None or not self.preview_enabled:
+            text = "Đã ẩn camera" if self.image is not None else "Đang mở camera…" if self.source_state == "opening" else "Camera chưa kết nối"
+            p.setPen(QColor("#aebed0"))
+            p.drawText(self.rect(), Qt.AlignCenter, text)
             return
-        scale = min(self.width() / 760, self.height() / 370)
-        p.save()
-        p.translate((self.width() - 760 * scale) / 2, (self.height() - 370 * scale) / 2)
-        p.scale(scale, scale)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#15263c"))
-        p.drawRoundedRect(QRectF(0, 0, 760, 370), 12, 12)
-        if not self.preview_enabled:
-            p.setPen(QColor("#e0e9f2"))
-            p.setFont(QFont("Inter", 15))
-            p.drawText(QRectF(0, 0, 760, 370), Qt.AlignCenter, "Đã tắt hình minh họa")
-            p.restore()
-            return
+        fitted = self.image.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        left, top = (self.width()-fitted.width())/2, (self.height()-fitted.height())/2
+        p.drawImage(QPointF(left, top), fitted)
         x, y, width, height = self.roi
-        roi = QRectF(x * 7.6, y * 3.7, width * 7.6, height * 3.7)
-        p.setBrush(QColor("#253950"))
-        p.drawPolygon(QPolygonF([QPointF(190, 0), QPointF(570, 0), QPointF(730, 370), QPointF(30, 370)]))
-        p.setPen(QPen(QColor("#40556c"), 2))
-        for y in range(10, 370, 28):
-            x = 190 - y * .43
-            p.drawLine(QPointF(x, y), QPointF(760-x, y))
-        p.setPen(QPen(QColor("#8293a6"), 12))
-        p.drawLine(175, 0, 15, 370)
-        p.drawLine(585, 0, 745, 370)
         p.setPen(QPen(QColor("#63cfb3"), 2, Qt.DashLine))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(roi, 5, 5)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#b93544"))
-        p.drawRoundedRect(QRectF(330, 150, 102, 100), 10, 10)
-        p.setBrush(QColor("#ed6870"))
-        p.drawPolygon(QPolygonF([QPointF(330,150), QPointF(380,125), QPointF(432,150), QPointF(380,177)]))
-        p.setBrush(QColor("#d64756"))
-        p.drawPolygon(QPolygonF([QPointF(330,150), QPointF(380,177), QPointF(380,250), QPointF(330,225)]))
-        p.restore()
-        offset_x = (self.width() - 760 * scale) / 2
-        offset_y = (self.height() - 370 * scale) / 2
-        caption_x = min(offset_x + roi.x() * scale, max(0, self.width() - 200))
-        caption_y = min(offset_y + roi.y() * scale, max(0, self.height() - 28))
-        caption = QRectF(caption_x, caption_y, 200, 28)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#a92d41"))
-        p.drawRoundedRect(caption, 5, 5)
-        p.setPen(QColor("#ffffff"))
-        font = QFont("Inter")
-        font.setPixelSize(12)
-        font.setWeight(QFont.Medium)
-        p.setFont(font)
-        _, color, confidence = DEMO_DETECTIONS[0]
-        p.drawText(caption.adjusted(10, 0, -10, 0), Qt.AlignVCenter,
-                   f"{color}  |  {confidence_text(confidence)} · mẫu")
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#132236"))
-        p.drawRoundedRect(QRectF(10, 8, 166, 25), 4, 4)
-        p.setPen(QColor("#e0e9f2"))
-        font.setPixelSize(11)
-        p.setFont(font)
-        p.drawText(QRectF(18, 8, 153, 25), Qt.AlignVCenter, f"Minh họa • Camera {self.camera_index}")
+        p.drawRect(QRectF(left+x*fitted.width()/100, top+y*fitted.height()/100,
+                         width*fitted.width()/100, height*fitted.height()/100))
+        if self.detection is not None and self.detection.label is not None and self.detection.bbox is not None:
+            x, y, width, height = self.detection.bbox
+            sx, sy = fitted.width()/self.image.width(), fitted.height()/self.image.height()
+            box = QRectF(left+x*sx, top+y*sy, width*sx, height*sy)
+            color = {"Đỏ":"#c83d52", "Xanh dương":"#236ba8", "Vàng":"#906800"}.get(self.detection.label,"#526176")
+            p.setPen(QPen(QColor(color), 2))
+            p.drawRect(box)
+            caption = f"{self.detection.label} | {confidence_text(self.detection.score*100)}"
+            font = QFont("Inter")
+            font.setPixelSize(12)
+            p.setFont(font)
+            caption_width = p.fontMetrics().horizontalAdvance(caption) + 20
+            badge = QRectF(max(0, min(box.x(), self.width()-caption_width)), max(0, box.y()-28), caption_width, 26)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(badge, 4, 4)
+            p.setPen(Qt.white)
+            p.drawText(badge.adjusted(10, 0, -10, 0), Qt.AlignVCenter, caption)
 
 
 class Window(QMainWindow):
-    def __init__(self):
+    def __init__(self, database=None):
         super().__init__()
         self.setWindowTitle("VAA • Hệ thống phân loại sản phẩm theo màu sắc")
         self.resize(1600, 900)
@@ -188,10 +136,10 @@ class Window(QMainWindow):
         header.addLayout(heading, 1)
         self.clock = label("", "brand")
         header.addWidget(self.clock)
-        self.status = label("●  Đang dừng\nBản xem trước", "badge")
+        self.status = label("Chưa kết nối", "badge")
         header.addWidget(self.status)
         outer.addWidget(header_frame)
-        self.notice = label("Bản xem trước • Chưa sẵn sàng vận hành: chưa kết nối camera và Arduino.", "notice", True)
+        self.notice = label("Chưa kết nối camera. Chọn thiết bị trong Cấu hình hệ thống.", "notice", True)
         outer.addWidget(self.notice)
         main = QHBoxLayout()
         main.setSpacing(12)
@@ -224,28 +172,36 @@ class Window(QMainWindow):
         top.setSpacing(12)
         camera, c = panel("Hình ảnh từ Camera", icon="camera")
         self.preview = CameraPreview()
-        self.preview_toggle = QPushButton("Ẩn hình minh họa")
+        self.preview_toggle = QPushButton("Ẩn camera")
+        self.preview_toggle.setEnabled(False)
         self.preview_toggle.setObjectName("quiet")
         self.preview_toggle.clicked.connect(self.toggle_preview)
         c.addWidget(self.preview, 1)
         row = QHBoxLayout()
-        self.detection_label = label("●  Đỏ · hình minh họa", "redText")
+        self.detection_label = label("Chưa có kết quả", "muted")
         row.addWidget(self.detection_label)
         row.addStretch()
+        self.calibrate = QPushButton("Lấy nền trống")
+        self.calibrate.setToolTip("Để trống vùng nhận diện trước khi lấy nền. Dừng nhận diện để lấy lại nền.")
+        self.calibrate.setEnabled(False)
+        self.calibrate.clicked.connect(lambda: self.send_command("calibrate"))
+        row.addWidget(self.calibrate)
         row.addWidget(self.preview_toggle)
         c.addLayout(row)
         top.addWidget(camera, 66)
         operation = QVBoxLayout()
         operation.setSpacing(12)
-        controls, c = panel("Điều khiển vận hành", icon="sliders")
+        controls, c = panel("Điều khiển nhận diện", icon="sliders")
         controls.setMinimumHeight(154)
         buttons = QHBoxLayout()
         self.start = QPushButton("START")
         self.start.setObjectName("start")
+        self.start.setEnabled(False)
         self.start.setIcon(svg_icon("play"))
         self.start.setIconSize(QSize(21, 21))
         self.stop = QPushButton("STOP")
         self.stop.setObjectName("stop")
+        self.stop.setEnabled(False)
         self.stop.setIcon(svg_icon("stop"))
         self.stop.setIconSize(QSize(20, 20))
         for button in (self.start, self.stop):
@@ -285,7 +241,7 @@ class Window(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(8)
         self.count_labels = []
-        for name, number, color, bg in [("Đỏ", "12", "#b52f42", "#fff0f1"), ("Xanh dương", "8", "#2269a8", "#eaf3fd"), ("Vàng", "6", "#8b650a", "#fff7df"), ("Không rõ", "1", "#526176", "#edf1f6")]:
+        for name, number, color, bg in [("Đỏ", "0", "#b52f42", "#fff0f1"), ("Xanh dương", "0", "#2269a8", "#eaf3fd"), ("Vàng", "0", "#8b650a", "#fff7df"), ("Không rõ", "0", "#526176", "#edf1f6")]:
             card = QFrame()
             card.setStyleSheet(f"QFrame {{background:{bg};border:none;border-top:3px solid {color};border-radius:9px;}} QLabel {{color:{color};background:transparent;border:none;}}")
             col = QVBoxLayout(card)
@@ -312,14 +268,15 @@ class Window(QMainWindow):
         total = QHBoxLayout()
         total.addWidget(label("Σ   Tổng cộng", "brand"))
         total.addStretch()
-        self.total_count = label("27", "number")
+        self.total_count = label("0", "number")
         total.addWidget(self.total_count)
         c.addLayout(total)
-        c.addWidget(label("Lượt nhận diện · số mẫu, chưa xác nhận phân loại", "muted", True))
+        c.addWidget(label("Lượt nhận diện · chưa xác nhận phân loại cơ khí", "muted", True))
         bottom.addWidget(stats, 48)
         log, c = panel("Nhật ký hoạt động", icon="list")
-        self.table = QTableWidget(len(DEMO_DETECTIONS), 5)
+        self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["STT", "Thời gian", "Màu sắc", "Confidence", "Kết quả"])
+        self.table.horizontalHeaderItem(3).setToolTip("Tỷ lệ pixel khớp màu trong vùng vật; không phải xác suất ML.")
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -334,19 +291,13 @@ class Window(QMainWindow):
         self.table.setMinimumHeight(164)
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for i, (time, color, confidence) in enumerate(DEMO_DETECTIONS):
-            self.table.setRowHeight(i, 25)
-            for j, value in enumerate([str(i+1), time, color, confidence_text(confidence), "Minh họa"]):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(Qt.AlignCenter if j == 0 else Qt.AlignLeft | Qt.AlignVCenter)
-                self.table.setItem(i, j, item)
-        for i, name in enumerate(["red", "blue", "yellow", "red", "blue"]):
-            self.table.item(i, 2).setIcon(svg_icon(name))
         c.addWidget(self.table, 1)
         log_actions = QHBoxLayout()
-        log_actions.addWidget(label("Chưa nhận dữ liệu từ hệ thống", "muted"), 1)
+        self.log_summary = label("Chưa có lượt nhận diện", "muted")
+        log_actions.addWidget(self.log_summary, 1)
         self.export = QPushButton("Xuất CSV")
         self.export.setIcon(svg_icon("file"))
+        self.export.setEnabled(False)
         self.export.clicked.connect(self.choose_export)
         log_actions.addWidget(self.export)
         c.addLayout(log_actions)
@@ -360,7 +311,7 @@ class Window(QMainWindow):
         footer, f = panel("")
         row = QHBoxLayout()
         row.addWidget(label("Arduino Uno", "brand"))
-        self.connection_summary = label("Chưa chọn cổng · Camera 0", "muted")
+        self.connection_summary = label("Chưa chọn thiết bị", "muted")
         row.addWidget(self.connection_summary)
         configure = QPushButton("Cấu hình hệ thống")
         configure.setObjectName("primary")
@@ -387,16 +338,23 @@ class Window(QMainWindow):
         self.configuration.applied.connect(self.apply_configuration)
         dialog_layout.addWidget(self.configuration)
         self.configuration.close_requested.connect(self.configuration_dialog.close)
-        self.connections = DeviceConnections(self)
+        self.connections = DeviceConnections(self, database=database)
         self.connections.status.connect(self.device_status)
+        self.connections.recognition.connect(self.consume_events)
         self.configuration.connect_requested.connect(self.connect_devices)
         self.configuration.disconnect_requested.connect(self.connections.disconnect)
         self.frame_timer = QTimer(self)
         self.frame_timer.timeout.connect(self.update_camera_frame)
         self.frame_timer.start(33)
         self.closing = False
-        self.real_camera_mode = False
-        self.applied_config = dict(DEFAULTS)
+        self.camera_open = False
+        self.calibrated = False
+        self.recognizing = False
+        self.session_id = None
+        self.export_worker = None
+        self.detection_number = 0
+        self.applied_config = validate_config(DEFAULTS)
+        self.sync_controls()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_clock)
         self.timer.start(1000)
@@ -412,36 +370,48 @@ class Window(QMainWindow):
         self.clock.setText(QDateTime.currentDateTime().toString("dd/MM/yyyy\nHH:mm:ss"))
 
     def set_running(self, running):
-        if self.real_camera_mode:
-            self.notice.setText("Camera đang xem trực tiếp. Chưa nối xử lý nhận diện thời gian thực hoặc điều khiển PLC.")
+        self.send_command("start" if running else "stop")
+
+    def send_command(self, command, payload=None):
+        try:
+            self.connections.submit(command, payload)
+        except ValueError as error:
+            self.notice.setText(str(error))
             return
-        self.start.setEnabled(not running)
-        self.stop.setEnabled(True)
-        self.status.setText("●  Đang chạy\nMinh họa" if running else "●  Đang dừng\nBản xem trước")
-        self.notice.setText("Đang chạy minh họa • Không phát tín hiệu tới phần cứng." if running else
-                            "Đã dừng minh họa • Chưa kết nối camera và Arduino.")
+        if command == "stop":
+            self.notice.setText("Đang dừng nhận diện…")
 
     def toggle_preview(self):
         self.preview.preview_enabled = not self.preview.preview_enabled
-        kind = "camera" if self.real_camera_mode else "hình minh họa"
-        self.preview_toggle.setText(("Ẩn " if self.preview.preview_enabled else "Hiện ") + kind)
+        self.preview_toggle.setText("Ẩn camera" if self.preview.preview_enabled else "Hiện camera")
         self.preview.update()
 
     def apply_configuration(self, values):
+        changed = any(values[key] != self.applied_config[key] for key in values if key not in ("port", "baud"))
+        if changed and self.connections.workers["camera"] is not None:
+            self.connections.disconnect_camera()
+            self.device_status("camera", "closed", "Cấu hình nhận diện đã đổi. Kết nối lại và lấy nền trống mới.")
         self.applied_config = values.copy()
         self.preview.roi = tuple(values[key] for key in ("x", "y", "width", "height"))
-        self.preview.camera_index = values["camera"]
         self.preview.update()
         port = values["port"] or "Chưa chọn cổng"
         camera = next((item.name.split(" · ")[0] for item in self.configuration.cameras if item.identity == values["camera_identity"]), "Chưa chọn camera")
         self.connection_summary.setText(f"Đã chọn: {port} · {camera}")
-        self.notice.setText("Đã cập nhật cấu hình. Nhấn Kết nối để mở hoặc đổi thiết bị đã chọn.")
+        self.notice.setText("Đã cập nhật cấu hình. Kết nối camera, lấy nền trống rồi nhấn Start.")
 
     def connect_devices(self, values):
         try:
             self.connections.configure(values, self.configuration.cameras, self.configuration.ports)
         except ValueError as error:
             self.notice.setText(str(error))
+
+    def sync_controls(self):
+        self.start.setEnabled(self.camera_open and self.calibrated and not self.recognizing)
+        self.stop.setEnabled(self.camera_open and self.recognizing)
+        self.calibrate.setEnabled(self.camera_open and not self.recognizing)
+        self.preview_toggle.setEnabled(self.camera_open)
+        self.reset.setEnabled(self.camera_open and self.calibrated and self.session_id is not None)
+        self.export.setEnabled(self.session_id is not None and not (self.export_worker and self.export_worker.isRunning()))
 
     def device_status(self, kind, state, text):
         target = self.device_labels["Camera" if kind == "camera" else "Arduino Uno R3"]
@@ -451,32 +421,82 @@ class Window(QMainWindow):
         target.setText(short)
         target.setToolTip(text)
         if kind == "camera":
-            self.real_camera_mode = True
+            self.camera_open = state == "open"
+            self.calibrated = self.recognizing = False
             self.preview.source_state = state
-            self.preview.image = None
+            self.preview.image = self.preview.detection = None
             self.preview.update()
-            self.detection_label.setText("Chưa bật nhận diện")
-            self.preview_toggle.setText("Ẩn camera" if self.preview.preview_enabled else "Hiện camera")
-            self.start.setEnabled(False)
-            self.stop.setEnabled(False)
-            for value in self.count_labels:
-                value.setText("0")
-            self.total_count.setText("0")
-            self.table.setRowCount(0)
-            self.status.setText("Camera trực tiếp" if state == "open" else "Chưa sẵn sàng")
+            self.detection_label.setText("Chưa lấy nền trống" if self.camera_open else "Chưa có kết quả")
+            self.status.setText("Chưa lấy nền" if self.camera_open else "Lỗi camera" if state == "error" else "Chưa kết nối")
+            self.sync_controls()
         else:
             self.usb_state.setText(short)
             self.usb_state.setToolTip(text)
         self.notice.setText(text)
         self.configuration.message.setText(text)
 
+    def consume_events(self, events):
+        for event in events:
+            if event["session_id"] and event["session_id"] != self.session_id:
+                self.session_id = event["session_id"]
+                self.table.setRowCount(0)
+                self.detection_number = 0
+                self.log_summary.setText("Chưa có lượt nhận diện")
+            for value, color in zip(self.count_labels, ("Đỏ", "Xanh dương", "Vàng", "Không rõ")):
+                value.setText(str(event["counts"][color]))
+            self.total_count.setText(str(sum(event["counts"].values())))
+            self.calibrated = self.camera_open and event["calibrated"]
+            self.recognizing = self.camera_open and event["running"]
+            kind = event["kind"]
+            if kind == "detection":
+                self.add_detection(event["row"])
+            messages = {"calibrated":"Đã lấy nền. Để vùng trống vài frame rồi nhấn Start.",
+                        "started":"Đang nhận diện từ camera. Chưa phát tín hiệu cơ cấu.",
+                        "stopped":"Đã dừng nhận diện. Nhật ký được giữ nguyên.",
+                        "reset":"Đã xóa bộ đếm, giữ nguyên nhật ký.", "exported":"Đã xuất toàn bộ nhật ký phiên hiện tại."}
+            if kind in messages and self.camera_open:
+                self.notice.setText(messages[kind])
+            if kind in ("command_error", "recognition_error"):
+                self.notice.setText(event["message"])
+            if self.camera_open:
+                self.status.setText("Đang nhận diện" if self.recognizing else "Sẵn sàng" if self.calibrated else "Chưa lấy nền")
+            if kind == "recognition_error" and self.camera_open:
+                self.status.setText("Lỗi nhận diện")
+            self.sync_controls()
+
+    def add_detection(self, row):
+        self.detection_number += 1
+        self.table.insertRow(0)
+        self.table.setRowHeight(0, 25)
+        timestamp = datetime.fromisoformat(row["recorded_at"]).astimezone().strftime("%H:%M:%S")
+        values = [str(self.detection_number), timestamp, row["label"], confidence_text(row["score"]*100), "Chưa rõ" if row["label"] == "Không rõ" else "Đã nhận diện"]
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setTextAlignment(Qt.AlignCenter if column == 0 else Qt.AlignLeft | Qt.AlignVCenter)
+            item.setToolTip(f"{row['score_type']} · event {row['id']} · config {row['config_hash'][:12]}")
+            self.table.setItem(0, column, item)
+        icon = {"Đỏ":"red", "Xanh dương":"blue", "Vàng":"yellow"}.get(row["label"])
+        if icon:
+            self.table.item(0, 2).setIcon(svg_icon(icon))
+        if self.table.rowCount() > 5:
+            self.table.removeRow(5)
+        self.log_summary.setText(f"{self.detection_number} lượt · hiển thị 5 lượt gần nhất")
+
     def update_camera_frame(self):
-        frame = self.connections.take_frame()
-        if frame is not None:
+        self.consume_events(self.connections.take_events())
+        sample = self.connections.take_frame()
+        if sample is not None and self.camera_open:
+            frame = sample.image
             height, width = frame.shape[:2]
             self.preview.image = QImage(frame.data, width, height, frame.strides[0], QImage.Format_BGR888).copy()
+            self.preview.detection = sample.detection if sample.running else None
             self.preview.update()
-        if self.closing and not self.connections.busy() and not (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()):
+            if sample.running:
+                result = sample.detection
+                self.detection_label.setText(f"{result.label} · {confidence_text(result.score*100)}" if result and result.label else "Không có vật trong vùng")
+            else:
+                self.detection_label.setText("Sẵn sàng nhận diện" if sample.calibrated else "Chưa lấy nền trống")
+        if self.closing and not self.connections.busy() and not (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()) and not (self.export_worker and self.export_worker.isRunning()):
             self.close()
 
     def closeEvent(self, event):
@@ -485,7 +505,7 @@ class Window(QMainWindow):
         self.configuration.connect_button.setEnabled(False)
         self.configuration_dialog.close()
         self.connections.disconnect()
-        if self.connections.busy() or (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()):
+        if self.connections.busy() or (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()) or (self.export_worker and self.export_worker.isRunning()):
             self.notice.setText("Đang đóng thiết bị…")
             event.ignore()
             return
@@ -500,37 +520,26 @@ class Window(QMainWindow):
             self.reset_counts()
 
     def reset_counts(self):
-        for value in self.count_labels:
-            value.setText("0")
-        self.total_count.setText("0")
-        self.notice.setText("Đã xóa bộ đếm minh họa. Nhật ký được giữ nguyên.")
+        self.send_command("reset")
 
     def choose_export(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Xuất nhật ký minh họa", "nhat-ky.csv", "CSV (*.csv)")
-        if not path:
-            return
-        try:
+        path, _ = QFileDialog.getSaveFileName(self, "Xuất nhật ký", "nhat-ky.csv", "CSV (*.csv)")
+        if path:
             self.export_csv(path)
-        except OSError as error:
-            QMessageBox.warning(self, "Không xuất được nhật ký", str(error))
-            return
-        self.notice.setText("Đã xuất nhật ký CSV (dữ liệu minh họa).")
 
     def export_csv(self, path):
-        content = io.StringIO(newline="")
-        writer = csv.writer(content)
-        writer.writerow([self.table.horizontalHeaderItem(col).text() for col in range(self.table.columnCount())])
-        for row in range(self.table.rowCount()):
-            writer.writerow([self.table.item(row, col).text() for col in range(self.table.columnCount())])
-        data = content.getvalue().encode("utf-8-sig")
-        output = QSaveFile(str(path))
-        if not output.open(QIODevice.WriteOnly):
-            raise OSError(output.errorString())
-        if output.write(data) != len(data):
-            output.cancelWriting()
-            raise OSError("Không ghi đủ dữ liệu nhật ký.")
-        if not output.commit():
-            raise OSError(output.errorString())
+        if self.session_id is None:
+            self.notice.setText("Chưa có nhật ký để xuất.")
+            return
+        if self.export_worker and self.export_worker.isRunning():
+            return
+        if self.export_worker:
+            self.export_worker.deleteLater()
+        self.export_worker = ExportWorker(self.connections.database, self.session_id, path, self)
+        self.export_worker.result.connect(self.notice.setText)
+        self.export_worker.finished.connect(self.sync_controls)
+        self.export_worker.start()
+        self.sync_controls()
 
 
 STYLE = """
@@ -562,7 +571,7 @@ QPushButton#start {background:#15805b; color:#ffffff; border:1px solid #15805b; 
 QPushButton#start:hover {background:#106b46;}
 QPushButton#stop {background:#ca4357; color:#ffffff; border:1px solid #ca4357; font-size:16px;}
 QPushButton#stop:hover {background:#b53140;}
-QPushButton:disabled, QPushButton#start:disabled {background:#edf1f5; color:#8794a6; border:1px solid #e0e6ee;}
+QPushButton:disabled, QPushButton#start:disabled, QPushButton#stop:disabled {background:#edf1f5; color:#8794a6; border:1px solid #e0e6ee;}
 QComboBox {background:#f8fafd; color:#334155; border:1px solid #d6deea; border-radius:6px; padding:0 28px 0 10px;}
 QComboBox QLineEdit, QSpinBox QLineEdit {background:transparent; border:none; padding:0; margin:0; color:#334155;}
 QComboBox::drop-down {border:none; width:25px;}
@@ -593,6 +602,7 @@ def create_app():
     for font_file in sorted((ROOT / "assets" / "fonts").glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(font_file))
     app.setFont(QFont("Inter", 10))
+    app.setApplicationName("VAA Color Sorter")
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE.replace("assets/icons/", (ROOT / "assets" / "icons").as_posix() + "/"))
     return app
