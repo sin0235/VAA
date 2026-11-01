@@ -92,6 +92,7 @@ class CameraWorker(QThread):
     def run(self):
         capture = None
         runtime = LiveRecognition(self.config, self.database)
+        close_reason = "Đã đóng hoặc ngắt camera theo yêu cầu."
         try:
             backend_name = camera_backend_name(self.device.backend)
             log.info("camera.open.begin name=%s index=%s backend=%s(%s) requested=%s",self.device.name if hasattr(self.device,"name") else "video",self.device.index,backend_name,self.device.backend,self.config["resolution"])
@@ -163,12 +164,13 @@ class CameraWorker(QThread):
                 index += 1
                 self.msleep(5)
         except Exception as error:
+            close_reason = f"Camera dừng do lỗi: {error}"
             log.exception("camera.worker.failed interrupted=%s",self.isInterruptionRequested())
             if not self.isInterruptionRequested():
                 self.status.emit("error", str(error))
         finally:
             try:
-                runtime.close()
+                runtime.close(close_reason)
             except Exception as error:
                 log.exception("journal.close.failed")
                 self.status.emit("error", f"Không hoàn tất nhật ký: {error}")

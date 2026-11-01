@@ -463,6 +463,11 @@ class Window(QMainWindow):
         if kind == "camera":
             self.camera_open = state == "open"
             self.calibrated = self.recognizing = False
+            self.cycle_ready = self.start_pending = self.system_running = False
+            if state in ("opening", "open", "closed"):
+                self.cycle_state = "STOPPED"
+                self.cycle_label.setText("Chưa có lượt mới · cần lấy nền")
+                self.cycle_label.setToolTip("Phiên camera mới không kế thừa trạng thái chu kỳ cũ.")
             self.preview.source_state = state
             self.preview.image = self.preview.detection = None
             self.preview.update()

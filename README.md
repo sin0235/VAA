@@ -80,7 +80,7 @@ trong tests, không phải chế độ sử dụng app. Kiểm tra tổng hợp 
 
 ## Tài liệu
 
-- [Windows, camera, COM9 và debug](docs/WINDOWS.md)
+- [Windows, camera, cổng Arduino và debug](docs/WINDOWS.md)
 - [Bảng I/O, các chân PLC chưa xác minh](docs/IO_MAP.md)
 - [Bằng chứng và giới hạn kiểm chứng](docs/VALIDATION.md)
 - [Backend, giới hạn và kết nối](docs/BACKEND.md)

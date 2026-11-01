@@ -4,7 +4,7 @@ Source: `vaa_bridge/vaa_bridge.ino`. App Windows kiểm tra firmware 2.1.0 ở 9
 Nếu không nhận được phản hồi đúng phiên, app đóng COM, tải Arduino CLI chính thức
 (có kiểm SHA-256), cài Arduino AVR 1.8.8, biên dịch rồi nạp vào đúng cổng đã chọn.
 Nạp sẽ thay chương trình cũ trên Uno. Không rút USB trong lúc nạp. Đóng Serial Monitor
-và mọi app đang giữ COM9 trước khi kết nối. Lần đầu cần Internet.
+và mọi app đang giữ cổng Uno được chọn trước khi kết nối. Lần đầu cần Internet.
 
 ## Đấu chân theo mapping đã giao
 

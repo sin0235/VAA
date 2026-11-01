@@ -19,6 +19,8 @@ def replay(video, background, config, database, csv_path=None):
         paths.append(Path(csv_path).resolve())
     if len(set(paths)) != len(paths):
         raise ValueError("Đường dẫn đầu vào, database và CSV phải khác nhau.")
+    if csv_path is not None:
+        Journal.validate_export_target(database, csv_path)
     image = cv2.imread(str(background))
     if image is None:
         raise ValueError("Không đọc được ảnh nền trống.")

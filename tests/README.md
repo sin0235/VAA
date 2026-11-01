@@ -14,3 +14,7 @@ bài chạy trên một OS để khẳng định toàn bộ đã được kiểm
 Mock chỉ ở tests lỗi có kiểm soát. Fixture ảnh/video và PTY là dữ liệu/môi trường
 kiểm tra, không có chế độ mock trong main.py. Không dùng kết quả tổng hợp làm
 accuracy/latency camera thật hoặc xác nhận PLC/relay/xi lanh. Xem docs/VALIDATION.md.
+
+Chạy check_system.py riêng, không song song với bộ tests hoặc check_ui.py:
+fixture đồng bộ video và cảm biến theo mốc thời gian, dễ timeout khi máy bận.
+Các bài này không thay kiểm thử độ trễ trên phần cứng/máy Windows đích.

@@ -13,6 +13,7 @@ class Journal:
     def __init__(self, path, configuration_hash):
         self.session_id = str(uuid4())
         self.configuration_hash = configuration_hash
+        self.database = None if str(path) == ":memory:" else Path(path).resolve()
         self.connection = sqlite3.connect(str(path))
         self.connection.row_factory = sqlite3.Row
         try:
@@ -92,15 +93,25 @@ class Journal:
             writer.writerow(values)
         atomic_write(path, buffer.getvalue().encode("utf-8-sig"))
 
+    @staticmethod
+    def validate_export_target(database, path):
+        target = Path(path).resolve()
+        if database is not None:
+            database = Path(database).resolve()
+            protected = {database, *(Path(str(database) + suffix) for suffix in ("-journal", "-wal", "-shm", ".v1.bak"))}
+            if target in protected:
+                raise ValueError("Không được ghi CSV đè lên database, sidecar hoặc backup migration.")
+        return target
+
     def export_csv(self, path):
+        target = self.validate_export_target(self.database, path)
         columns = [item[1] for item in self.connection.execute("PRAGMA table_info(events)")]
-        self._write_csv(path, columns, self.rows())
+        self._write_csv(target, columns, self.rows())
 
     @staticmethod
     def export_saved_session(database, session_id, path):
-        database, target = Path(database).resolve(), Path(path).resolve()
-        if target == database or str(target) in {str(database)+suffix for suffix in ("-journal", "-wal", "-shm", ".v1.bak")}:
-            raise ValueError("Không được ghi CSV đè lên cơ sở dữ liệu nhật ký.")
+        database = Path(database).resolve()
+        target = Journal.validate_export_target(database, path)
         with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True)) as connection:
             if connection.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
                 raise ValueError("Schema nhật ký không được hỗ trợ.")

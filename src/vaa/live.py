@@ -123,18 +123,20 @@ class LiveRecognition:
     def export_csv(self, path):
         if self.journal is None:
             raise ValueError("Chưa có nhật ký để xuất.")
-        target = Path(path).resolve()
-        database = self.database.resolve()
-        if target == database or str(target) in {str(database) + suffix for suffix in ("-journal", "-wal", "-shm", ".v1.bak")}:
-            raise ValueError("Không được ghi CSV đè lên cơ sở dữ liệu nhật ký.")
-        self.journal.export_csv(target)
+        self.journal.export_csv(path)
         return self.snapshot("exported")
 
-    def close(self):
+    def close(self, reason="Đóng hoặc ngắt camera trước khi lượt nhận dạng kết thúc."):
         try:
+            if self.cycle is not None and self.cycle.product_id is not None:
+                pending = self.cycle.pending
+                self.journal.record("unconfirmed", product_id=self.cycle.product_id,
+                                    command_id=pending["command_id"] if pending else None, reason=reason)
             if self.session is not None:
                 self.session.stop()
         finally:
             journal, self.journal, self.session = self.journal, None, None
+            self.cycle = None
+            self.hardware_mode = False
             if journal is not None:
                 journal.close()

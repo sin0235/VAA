@@ -1,5 +1,8 @@
 """Điều phối thật với detector/SQLite; dữ liệu ảnh chỉ là fixture kiểm thử."""
 import tempfile
+import sqlite3
+from contextlib import closing
+import json
 from pathlib import Path
 import unittest
 import numpy as np
@@ -179,3 +182,53 @@ class CycleTests(unittest.TestCase):
         self.feed(frame((0,255,0)),2)
         with self.assertRaises(ValueError):
             self.runtime.calibrate(frame())
+
+    def saved_events(self, product_id):
+        with closing(sqlite3.connect(Path(self.tmp.name)/"live.sqlite3")) as connection, connection:
+            connection.row_factory=sqlite3.Row
+            return [dict(row) for row in connection.execute("SELECT * FROM events WHERE product_id=? ORDER BY id",(product_id,))]
+
+    def test_close_records_unconfirmed_once_and_does_not_request_stop(self):
+        self.start()
+        self.sensor(1,True)
+        product_id=self.runtime.cycle.product_id
+        self.runtime.close("Ngắt camera giữa lượt kiểm thử.")
+        self.runtime.close()
+        events=self.saved_events(product_id)
+        self.assertEqual([row["kind"] for row in events],["product_opened","unconfirmed"])
+        self.assertEqual(events[-1]["reason"],"Ngắt camera giữa lượt kiểm thử.")
+        with closing(sqlite3.connect(Path(self.tmp.name)/"live.sqlite3")) as connection, connection:
+            actions=[json.loads(row[0])["action"] for row in connection.execute("SELECT reason FROM events WHERE kind='command_requested'")]
+        self.assertEqual(actions,["START"])
+
+    def test_close_while_waiting_color_ack_records_command_id(self):
+        self.start()
+        self.sensor(1,True)
+        detection=self.feed(frame((0,0,255)),2)[0]
+        command=detection["commands"][0]
+        self.runtime.hardware({"kind":"sent","session":SESSION,"token":command["token"],"action":"RED","command_id":23})
+        product_id=self.runtime.cycle.product_id
+        self.runtime.close()
+        events=self.saved_events(product_id)
+        self.assertEqual(events[-1]["kind"],"unconfirmed")
+        self.assertEqual(events[-1]["command_id"],23)
+        self.assertFalse(any(row["kind"]=="pulse_ack" for row in events))
+
+    def test_close_after_ack_keeps_pulse_and_marks_unfinished_clear(self):
+        self.start()
+        self.sensor(1,True)
+        detection=self.feed(frame((255,0,0)),2)[0]
+        self.ack(detection["commands"][0])
+        product_id=self.runtime.cycle.product_id
+        self.runtime.close()
+        events=self.saved_events(product_id)
+        self.assertEqual(sum(row["kind"]=="pulse_ack" for row in events),1)
+        self.assertEqual(events[-1]["kind"],"unconfirmed")
+
+    def test_close_after_explicit_stop_does_not_duplicate_unconfirmed(self):
+        self.start()
+        self.sensor(1,True)
+        product_id=self.runtime.cycle.product_id
+        self.runtime.stop()
+        self.runtime.close()
+        self.assertEqual(sum(row["kind"]=="unconfirmed" for row in self.saved_events(product_id)),1)
