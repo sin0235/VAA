@@ -43,6 +43,7 @@ class CameraFrame:
     detection: object
     running: bool
     calibrated: bool
+    testing: bool = False
 
 
 class CameraWorker(QThread):
@@ -73,7 +74,7 @@ class CameraWorker(QThread):
                 return events
 
     def submit(self, command, payload=None):
-        if command not in ("calibrate", "start", "stop", "reset", "export", "hardware", "prepare_start", "fail"):
+        if command not in ("calibrate", "start", "stop", "reset", "export", "hardware", "prepare_start", "fail", "camera_test"):
             raise ValueError("Lệnh nhận diện không hợp lệ.")
         if command == "stop":
             self.stop_requested.set()
@@ -131,6 +132,8 @@ class CameraWorker(QThread):
                     try:
                         if command == "calibrate":
                             event = runtime.calibrate(frame)
+                        elif command == "camera_test":
+                            event = runtime.set_camera_test(payload)
                         elif command == "hardware":
                             event = runtime.hardware(payload)
                         elif command == "prepare_start":
@@ -160,7 +163,7 @@ class CameraWorker(QThread):
                 running = runtime.session is not None and runtime.session.state == "running" and (not runtime.hardware_mode or runtime.cycle.state == "RUNNING")
                 calibrated = runtime.session is not None and runtime.session.state != "fault"
                 with self._lock:
-                    self._frame = CameraFrame(frame, detection, running, calibrated)
+                    self._frame = CameraFrame(frame, detection, running, calibrated, runtime.camera_test)
                 index += 1
                 self.msleep(5)
         except Exception as error:
@@ -335,6 +338,7 @@ class DeviceConnections(QObject):
         self.desired = {"camera": None, "serial": None}
         self.failed = set()
         self.system_requested = False
+        self.camera_test_requested = False
         self.sensor_events = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reconcile)
@@ -342,6 +346,8 @@ class DeviceConnections(QObject):
 
     def configure(self, values, cameras, ports):
         values = validate_config(values)
+        if self.camera_test_requested and values["port"]:
+            raise ValueError("Dừng test camera trước khi kết nối Arduino.")
         log.info("device.configure camera_identity=%s port=%s baud=%s resolution=%s",values["camera_identity"],values["port"],values["baud"],values["resolution"])
         selected = next((item for item in cameras if item.identity == values["camera_identity"]), None)
         if values["camera_identity"] and selected is None:
@@ -349,7 +355,7 @@ class DeviceConnections(QObject):
         if values["port"] and not any(item.port == values["port"] for item in ports):
             raise ValueError("Cổng USB đã chọn không còn trong danh sách. Hãy làm mới thiết bị.")
         camera_values = {**values, "port": "", "baud": DEFAULTS["baud"]}
-        if self.system_requested:
+        if self.system_requested or self.camera_test_requested:
             self.stop_system()
         self.desired = {"camera": (selected, json.dumps(camera_values, sort_keys=True)) if selected else None,
                         "serial": (values["port"], values["baud"]) if values["port"] else None}
@@ -369,6 +375,7 @@ class DeviceConnections(QObject):
                             self.recognition.emit(events)
                     continue
                 if kind == "camera":
+                    self.camera_test_requested = False
                     self.recognition.emit(self.route_events(worker.take_events(), allow_controls=False))
                 worker.deleteLater()
                 self.workers[kind] = None
@@ -395,6 +402,8 @@ class DeviceConnections(QObject):
         if self.workers[kind] is worker and self.keys[kind] == self.desired[kind]:
             if state == "error":
                 self.stop_system(text)
+            if kind == "camera" and state != "open":
+                self.camera_test_requested = False
             if kind == "serial" and state != "ready":
                 self.invalidate_serial(text)
             self.status.emit(kind, state, text)
@@ -427,7 +436,10 @@ class DeviceConnections(QObject):
         if any(event["kind"] in ("command_error", "recognition_error")
                or (event.get("cycle") or {}).get("state") == "FAULT" for event in events):
             self.system_requested = False
+            self.camera_test_requested = False
         for event in events:
+            if event["kind"] == "camera_test" and not event["camera_test"]:
+                self.camera_test_requested = False
             for command in event.get("commands", []):
                 if not allow_controls or (command["action"] != "STOP" and not self.system_requested):
                     continue
@@ -439,6 +451,8 @@ class DeviceConnections(QObject):
         return events
 
     def start_system(self):
+        if self.camera_test_requested:
+            raise ValueError("Dừng test camera trước khi Start hệ thống.")
         if self.system_requested:
             raise ValueError("Đã có yêu cầu Start; hãy chờ phản hồi.")
         serial_worker = self.workers["serial"]
@@ -451,8 +465,27 @@ class DeviceConnections(QObject):
         self.submit("prepare_start")
         self.system_requested = True
 
+    def start_camera_test(self):
+        if self.system_requested or self.workers["serial"] is not None or self.desired["serial"] is not None:
+            raise ValueError("Ngắt Arduino và chờ đóng cổng trước khi test riêng camera.")
+        self.submit("camera_test", True)
+        self.camera_test_requested = True
+
+    def stop_camera_test(self):
+        self.submit("camera_test", False)
+
     def stop_system(self, reason=None):
         self.system_requested = False
+        if self.camera_test_requested:
+            camera = self.workers["camera"]
+            if camera and camera.isRunning() and not camera.isInterruptionRequested():
+                try:
+                    camera.submit("fail", reason) if reason else camera.submit("camera_test", False)
+                except ValueError:
+                    camera.requestInterruption()
+            else:
+                self.camera_test_requested = False
+            return
         camera = self.workers["camera"]
         if camera and camera.isRunning() and not camera.isInterruptionRequested():
             try:

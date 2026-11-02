@@ -13,6 +13,20 @@ uv run python main.py
 Môi trường đã kiểm tra: Python 3.14.6/Linux. Màn hình chính một trang không cuộn,
 cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime Windows.
 
+## Test riêng camera, không cần Arduino
+
+1. Trong Cấu hình, chọn camera và để cổng Arduino ở Chưa chọn cổng, rồi Kết nối.
+   Nếu Arduino đang kết nối trong app, ngắt kết nối trước và chỉ kết nối lại camera.
+2. Chỉnh ROI, để vùng trống và nhấn Lấy nền trống.
+3. Nhấn **Test camera**, đưa từng vật vào ROI để xem màu, khung vật và confidence.
+4. Nhấn **Dừng test** khi xong. Sau đó mới kết nối Arduino nếu muốn vận hành thật.
+
+Không cần nhấn Start hoặc kích D7. Chế độ test dùng ảnh camera thật và detector
+hiện có, không cộng bộ đếm/ghi lượt nhận dạng và không tạo lệnh relay. App chặn
+vào test khi cổng Arduino còn mở/đang đóng, và chặn kết nối Arduino khi đang test.
+Màu Không rõ vẫn được hiển thị để hiệu chỉnh; lỗi ảnh/nhiều vật sẽ dừng test,
+cho lấy nền lại. Không mô phỏng cảm biến hoặc trạng thái PLC.
+
 ## Luồng sử dụng thật
 
 1. Mở Cấu hình hệ thống; chọn camera/cổng USB từ danh sách rồi Kết nối.

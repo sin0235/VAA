@@ -15,12 +15,14 @@ class LiveRecognition:
         self.session = None
         self.cycle = None
         self.hardware_mode = False
+        self.camera_test = False
         self.sensor_cache = {}
 
     def snapshot(self, kind, row=None):
         return {"kind": kind, "row": dict(row) if row is not None else None,
                 "counts": self.journal.counts() if self.journal else dict.fromkeys((*COLORS, "Không rõ"), 0),
                 "session_id": self.journal.session_id if self.journal else None,
+                "camera_test": self.camera_test,
                 "pulse_count": self.journal.pulse_count() if self.journal else 0,
                 "cycle": {"state":self.cycle.state, "stage":self.cycle.stage, "product_id":self.cycle.product_id,
                           "sensors":dict(self.cycle.sensors), "ready":self.cycle.ready, "message":self.cycle.message} if self.cycle else None,
@@ -29,6 +31,8 @@ class LiveRecognition:
                 "calibrated": self.session is not None and self.session.state != "fault"}
 
     def calibrate(self, background):
+        if self.camera_test:
+            raise ValueError("Dừng test camera trước khi lấy lại nền.")
         if self.hardware_mode and self.cycle and self.cycle.state != "STOPPED":
             raise ValueError("Nhấn Stop và chờ ACK trước khi lấy lại nền.")
         if self.session is not None and self.session.state == "running":
@@ -46,13 +50,29 @@ class LiveRecognition:
         return self.snapshot("calibrated")
 
     def start(self):
+        if self.camera_test:
+            raise ValueError("Dừng test camera trước khi bắt đầu nhận diện theo lượt.")
         if self.session is None:
             raise ValueError("Chưa lấy nền trống từ camera.")
         self.hardware_mode = False
         self.session.start()
         return self.snapshot("started")
 
+    def set_camera_test(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Trạng thái test camera không hợp lệ.")
+        if enabled:
+            if self.session is None or self.session.state == "fault":
+                raise ValueError("Kết nối camera và lấy nền trống trước khi test.")
+            if self.session.state == "running" or self.cycle.state != "STOPPED":
+                raise ValueError("Dừng vận hành trước khi test camera.")
+            self.hardware_mode = False
+        self.camera_test = enabled
+        return self.snapshot("camera_test")
+
     def request_start(self):
+        if self.camera_test:
+            raise ValueError("Dừng test camera trước khi Start hệ thống.")
         if self.session is None or self.session.state == "fault":
             raise ValueError("Chưa lấy nền hợp lệ từ camera.")
         self.cycle.request_start()
@@ -80,6 +100,8 @@ class LiveRecognition:
         return snapshot
 
     def stop(self):
+        if self.camera_test:
+            return self.set_camera_test(False)
         if self.cycle and (self.hardware_mode or self.cycle.state != "STOPPED"):
             self.cycle.stop()
         if self.session is not None:
@@ -87,8 +109,9 @@ class LiveRecognition:
         return self.snapshot("stopped")
 
     def fail(self, reason):
-        if self.cycle:
+        if self.cycle and not self.camera_test:
             self.cycle.fail(reason)
+        self.camera_test = False
         if self.session and self.session.state == "running":
             self.session.stop()
         event = self.snapshot("command_error")
@@ -138,5 +161,6 @@ class LiveRecognition:
             journal, self.journal, self.session = self.journal, None, None
             self.cycle = None
             self.hardware_mode = False
+            self.camera_test = False
             if journal is not None:
                 journal.close()

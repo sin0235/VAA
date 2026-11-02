@@ -220,7 +220,16 @@ class Window(QMainWindow):
         self.reset.setIconSize(QSize(18, 18))
         self.reset.setMinimumHeight(36)
         self.reset.setObjectName("quiet")
-        c.addWidget(self.reset)
+        self.test_camera = QPushButton("Test camera")
+        self.test_camera.setObjectName("quiet")
+        self.test_camera.setMinimumHeight(36)
+        self.test_camera.setCheckable(True)
+        self.test_camera.setToolTip("Xem màu/confidence từ camera; không cần cảm biến, không ghi lượt hoặc gửi relay. Ngắt Arduino trước.")
+        self.test_camera.clicked.connect(self.toggle_camera_test)
+        camera_test_row = QHBoxLayout()
+        camera_test_row.addWidget(self.reset, 1)
+        camera_test_row.addWidget(self.test_camera, 1)
+        c.addLayout(camera_test_row)
         self.start.clicked.connect(lambda: self.set_running(True))
         self.stop.clicked.connect(lambda: self.set_running(False))
         self.reset.clicked.connect(self.confirm_reset_counts)
@@ -409,6 +418,16 @@ class Window(QMainWindow):
             target.setText(f"D{6+event['sensor']}: " + ("Có vật" if event["active"] else "Trống"))
             target.setToolTip(f"Arduino · phiên {event['session'][:8]} · tín hiệu {event['sequence']}")
 
+    def toggle_camera_test(self):
+        try:
+            if self.connections.camera_test_requested:
+                self.connections.stop_camera_test()
+            else:
+                self.connections.start_camera_test()
+        except ValueError as error:
+            self.notice.setText(str(error))
+        self.sync_controls()
+
     def send_command(self, command, payload=None):
         try:
             self.connections.submit(command, payload)
@@ -444,11 +463,16 @@ class Window(QMainWindow):
             self.notice.setText(str(error))
 
     def sync_controls(self):
-        self.start.setEnabled(self.camera_open and self.calibrated and self.serial_ready and self.cycle_ready and not self.recognizing and not self.start_pending)
-        self.stop.setEnabled(self.serial_ready or self.recognizing or self.start_pending)
-        self.calibrate.setEnabled(self.camera_open and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")
+        testing = self.connections.camera_test_requested
+        serial_absent = self.connections.workers["serial"] is None and self.connections.desired["serial"] is None
+        self.test_camera.setChecked(testing)
+        self.test_camera.setText("Dừng test" if testing else "Test camera")
+        self.test_camera.setEnabled(self.camera_open and (testing or (self.calibrated and serial_absent and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")))
+        self.start.setEnabled(not testing and self.camera_open and self.calibrated and self.serial_ready and self.cycle_ready and not self.recognizing and not self.start_pending)
+        self.stop.setEnabled(testing or self.serial_ready or self.recognizing or self.start_pending)
+        self.calibrate.setEnabled(not testing and self.camera_open and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")
         self.preview_toggle.setEnabled(self.camera_open)
-        self.reset.setEnabled(self.camera_open and self.calibrated and self.session_id is not None)
+        self.reset.setEnabled(not testing and self.camera_open and self.calibrated and self.session_id is not None)
         self.export.setEnabled(self.session_id is not None and not (self.export_worker and self.export_worker.isRunning()))
 
     def device_status(self, kind, state, text):
@@ -509,6 +533,8 @@ class Window(QMainWindow):
                 product = cycle["product_id"][:8] if cycle["product_id"] else "—"
                 phase = {"IDLE":"Chờ vật", "WAIT_COLOR":"Chờ màu", "COMMAND_PENDING":"Chờ ACK", "WAIT_CLEAR":"Chờ vùng trống"}.get(cycle["stage"],cycle["stage"])
                 self.cycle_label.setText(f"Lượt {product} · {phase} · Xung: {event.get('pulse_count',0)}")
+                if event.get("camera_test"):
+                    self.cycle_label.setText("TEST CAMERA · không ghi lượt, không điều khiển")
                 self.cycle_label.setToolTip(f"{cycle['product_id'] or 'Chưa có lượt'} · {cycle['message']}")
                 for sensor, active in cycle["sensors"].items():
                     self.device_labels[f"Cảm biến {sensor} · D{6+sensor}"].setText(f"D{6+sensor}: " + ("—" if active is None else "Có vật" if active else "Trống"))
@@ -533,11 +559,15 @@ class Window(QMainWindow):
                         "reset":"Đã xóa bộ đếm, giữ nguyên nhật ký.", "exported":"Đã xuất toàn bộ nhật ký phiên hiện tại."}
             if kind in messages and self.camera_open:
                 self.notice.setText(messages[kind])
+            if kind == "camera_test":
+                self.notice.setText("TEST CAMERA: đưa từng vật vào ROI để xem màu/confidence; không ghi lượt, không gửi relay." if event["camera_test"] else "Đã dừng test camera.")
             if kind in ("command_error", "recognition_error"):
                 self.notice.setText(event["message"])
             if self.camera_open:
                 state = {"FAULT":"Lỗi vận hành", "STARTING":"Đang Start…", "STOPPING":"Đang Stop…"}.get(self.cycle_state)
                 self.status.setText(state or ("Đang nhận diện" if self.recognizing else "Sẵn sàng" if self.calibrated and self.cycle_ready else "Chưa sẵn sàng" if self.calibrated else "Chưa lấy nền"))
+                if event.get("camera_test"):
+                    self.status.setText("TEST CAMERA")
             if kind == "recognition_error" and self.camera_open:
                 self.status.setText("Lỗi nhận diện")
             self.sync_controls()
@@ -568,9 +598,9 @@ class Window(QMainWindow):
             frame = sample.image
             height, width = frame.shape[:2]
             self.preview.image = QImage(frame.data, width, height, frame.strides[0], QImage.Format_BGR888).copy()
-            self.preview.detection = sample.detection if sample.running else None
+            self.preview.detection = sample.detection if sample.running or sample.testing else None
             self.preview.update()
-            if sample.running:
+            if sample.running or sample.testing:
                 result = sample.detection
                 self.detection_label.setText(f"{result.label} · {confidence_text(result.score*100)}" if result and result.label else "Không có vật trong vùng")
             else:
