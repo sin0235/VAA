@@ -121,6 +121,7 @@ class LiveRecognition:
     def process(self, frame, index, media_ms):
         if self.session is None or self.session.state == "fault":
             return None, None
+        self.session.detector.single_object = self.session.state == "running"
         eligible = not self.hardware_mode or (self.cycle.state == "RUNNING" and self.cycle.stage == "WAIT_COLOR")
         previous = (self.cycle.state, self.cycle.stage, self.cycle.ready)
         detection, event_id = self.session.process(frame, index, media_ms,

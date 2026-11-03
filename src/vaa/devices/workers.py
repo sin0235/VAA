@@ -17,6 +17,7 @@ from vaa.devices.handshake import FirmwareHandshake, LineDecoder, command_packet
 from vaa.devices.programmer import ArduinoProgrammer
 
 log = logging.getLogger(__name__)
+AUTO_BACKGROUND_FRAME = 15  # chờ camera ổn định phơi sáng rồi tự lấy nền
 
 
 class DiscoveryWorker(QThread):
@@ -126,6 +127,12 @@ class CameraWorker(QThread):
                     log.info("recognition.stop requested")
                     self.publish(runtime.stop())
                     self.stop_requested.clear()
+                if index == AUTO_BACKGROUND_FRAME and runtime.session is None:
+                    # shortcut: giả định ROI trống lúc mở camera; có vật thì nhấn Lấy nền trống để chụp lại.
+                    try:
+                        self.publish(runtime.calibrate(frame))
+                    except (ValueError, OSError):
+                        log.exception("recognition.auto_calibrate.failed")
                 while not self.commands.empty():
                     command, payload = self.commands.get_nowait()
                     (log.debug if command == "hardware" else log.info)("recognition.command %s",command)

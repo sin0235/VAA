@@ -108,6 +108,8 @@ class DetectorTests(unittest.TestCase):
         frame[80:100, 110:140] = (0, 255, 0)
         with self.assertRaisesRegex(ValueError, "nhiều vật"):
             self.detector.detect(frame)
+        self.detector.single_object = False
+        self.assertIsNotNone(self.detector.detect(frame).label)
 
     def test_invalid_frame_or_changed_size(self):
         for frame in (None, np.zeros((10, 10), np.uint8), np.zeros((120, 160, 3), float), np.zeros((60, 80, 3), np.uint8)):

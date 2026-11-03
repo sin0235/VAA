@@ -20,6 +20,7 @@ class ColorDetector:
         self.config = validate_config(config)
         self._validate_frame(background)
         self.background = background.copy()
+        self.single_object = True
 
     @staticmethod
     def _validate_frame(frame):
@@ -45,7 +46,10 @@ class ColorDetector:
         if not objects:
             return Detection(None)
         if len(objects) > 1:
-            raise ValueError("Có nhiều vật trong ROI; baseline một vật cần khoảng trống giữa các lượt.")
+            if self.single_object:
+                raise ValueError("Có nhiều vật trong ROI; baseline một vật cần khoảng trống giữa các lượt.")
+            # Chưa chạy hoặc đang test: lấy vật lớn nhất để xem màu, không khóa phiên chỉ vì bàn tay/bóng.
+            objects = [max(objects, key=lambda i: stats[i, cv2.CC_STAT_AREA])]
         component = objects[0]
         foreground = components == component
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)

@@ -63,14 +63,25 @@ class CameraTestTests(unittest.TestCase):
         self.runtime.set_camera_test(True)
         multiple=frame((0,0,255))
         multiple[80:110,110:140]=(255,0,0)
+        detection,_=self.runtime.process(multiple,0,0)
+        self.assertEqual(detection.label,"Đỏ")
+        self.assertTrue(self.runtime.camera_test)
         with self.assertRaises(ValueError):
-            self.runtime.process(multiple,0,0)
-        error=self.runtime.fail("Nhiều vật trong ROI")
+            self.runtime.process(np.zeros((10,10,3),np.uint8),1,50)
+        error=self.runtime.fail("Khung hình lỗi")
         self.assertFalse(error["camera_test"])
         self.assertEqual(error["commands"],[])
         self.assertEqual(error["cycle"]["state"],"STOPPED")
         self.runtime.calibrate(frame())
         self.assertTrue(self.runtime.snapshot("idle")["calibrated"])
+
+    def test_multiple_objects_still_fault_while_running(self):
+        self.runtime.calibrate(frame())
+        self.runtime.start()
+        multiple=frame((0,0,255))
+        multiple[80:110,110:140]=(255,0,0)
+        with self.assertRaisesRegex(ValueError,"nhiều vật"):
+            self.runtime.process(multiple,0,0)
 
 
 class CameraTestConnectionTests(unittest.TestCase):
