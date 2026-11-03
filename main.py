@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabe
     QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QSizePolicy, QFileDialog, QMessageBox)
 
 ROOT = Path(__file__).resolve().parent
+TEST_CAMERA_TIP = "Xem màu/confidence từ camera; không cần cảm biến, không ghi lượt hoặc gửi relay. Ngắt Arduino trước."
 log = logging.getLogger("vaa.ui")
 
 
@@ -83,7 +84,7 @@ class CameraPreview(QWidget):
             p.setPen(QColor("#aebed0"))
             p.drawText(self.rect(), Qt.AlignCenter, text)
             return
-        fitted = self.image.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        fitted = self.image.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
         left, top = (self.width()-fitted.width())/2, (self.height()-fitted.height())/2
         p.drawImage(QPointF(left, top), fitted)
         x, y, width, height = self.roi
@@ -224,7 +225,7 @@ class Window(QMainWindow):
         self.test_camera.setObjectName("quiet")
         self.test_camera.setMinimumHeight(36)
         self.test_camera.setCheckable(True)
-        self.test_camera.setToolTip("Xem màu/confidence từ camera; không cần cảm biến, không ghi lượt hoặc gửi relay. Ngắt Arduino trước.")
+        self.test_camera.setToolTip(TEST_CAMERA_TIP)
         self.test_camera.clicked.connect(self.toggle_camera_test)
         camera_test_row = QHBoxLayout()
         camera_test_row.addWidget(self.reset, 1)
@@ -468,6 +469,10 @@ class Window(QMainWindow):
         self.test_camera.setChecked(testing)
         self.test_camera.setText("Dừng test" if testing else "Test camera")
         self.test_camera.setEnabled(self.camera_open and (testing or (self.calibrated and serial_absent and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")))
+        blocker = (None if testing else "Kết nối camera trước." if not self.camera_open else "Nhấn Lấy nền trống (để vùng ROI trống) trước."
+                   if not self.calibrated else "Ngắt Arduino và để trống cổng USB trước." if not serial_absent
+                   else "Dừng nhận diện/Start trước." if self.recognizing or self.start_pending or self.cycle_state != "STOPPED" else None)
+        self.test_camera.setToolTip(f"Chưa test được: {blocker}" if blocker else TEST_CAMERA_TIP)
         self.start.setEnabled(not testing and self.camera_open and self.calibrated and self.serial_ready and self.cycle_ready and not self.recognizing and not self.start_pending)
         self.stop.setEnabled(testing or self.serial_ready or self.recognizing or self.start_pending)
         self.calibrate.setEnabled(not testing and self.camera_open and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")
