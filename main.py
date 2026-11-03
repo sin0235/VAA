@@ -70,7 +70,7 @@ class CameraPreview(QWidget):
         self.image = None
         self.detection = None
         self.source_state = "closed"
-        self.roi = (35, 19, 30, 62)
+        self.roi = (35, 15, 30, 62)
         self.preview_enabled = True
         self.setMinimumSize(360, 170)
         self.setAccessibleName("Hình ảnh camera và vùng nhận diện")

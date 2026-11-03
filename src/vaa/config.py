@@ -9,7 +9,7 @@ from pathlib import Path
 COLORS = ("Đỏ", "Xanh dương", "Vàng")
 DEFAULTS = {
     "camera": 0, "camera_identity": "", "resolution": "1280 × 720", "port": "", "baud": "9600",
-    "x": 35, "y": 19, "width": 30, "height": 62,
+    "x": 35, "y": 15, "width": 30, "height": 62,
     "area": 500, "frames": 3,
     "Đỏ": (170, 10, 100, 255, 70, 255),
     "Xanh dương": (85, 130, 80, 255, 60, 255),
