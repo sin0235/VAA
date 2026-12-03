@@ -80,5 +80,5 @@ làm serial dừng và yêu cầu STOP; reconnect không tự chạy lại.
 
 LOW/HIGH mô tả GPIO Uno, không phải mức tại PLC. INPUT_PULLUP có thể đọc trống
 khi dây cảm biến hở; snapshot không xác nhận cảm biến đã đấu đúng. Mất nguồn Uno
-không bảo đảm phát được xung STOP. Xem [bảng I/O đã rà](../../docs/IO_MAP.md) để
-phân biệt IN điều khiển, tiếp điểm relay, nhãn ladder DEMO và các phép đo còn thiếu.
+không bảo đảm phát được xung STOP. Cần phân biệt rõ chân IN điều khiển, tiếp điểm
+relay và đối chiếu bảng chân PLC thực tế trước khi chạy cơ cấu.

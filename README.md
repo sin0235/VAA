@@ -62,7 +62,7 @@ Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không t
 App xác nhận firmware bằng nonce, tự nạp Uno nếu chưa đúng firmware, rồi mới
 cho Start/Stop/màu. Mapping: D2 đỏ, D3 xanh dương, D4 vàng, D5 Start, D6 Stop;
 D7/D8 là đầu vào cảm biến vật thể. Relay kích LOW, xung 150 ms.
-Xem [hướng dẫn Windows](docs/WINDOWS.md) và [đấu dây/firmware](firmware/uno/README.md).
+Xem [đấu dây/firmware](firmware/uno/README.md).
 Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
 
 Đã ghi nhận Uno R3, camera cao 35 cm, cách cảm biến đầu 5 cm và hai cảm biến cách
@@ -81,26 +81,14 @@ uv run python -m vaa.replay data/raw/video.avi \
   --csv artifacts/logs/replay.csv
 
 uv run python -m unittest discover -s tests -v
-QT_QPA_PLATFORM=offscreen uv run python check_ui.py
-# Chỉ máy phát triển POSIX có g++, không phải lệnh chạy app Windows:
-QT_QPA_PLATFORM=offscreen uv run python check_system.py
 ```
 
-Video kiểm thử là dữ liệu tổng hợp. Bài kiểm tra UI đọc video bằng OpenCV thật,
-chạy worker/nhận diện/SQLite/CSV thật, không thay thế I/O trong bài đó. Các unit
-test thiết bị vẫn có mock để kiểm tra lỗi cổng/driver có kiểm soát; mock chỉ nằm
-trong tests, không phải chế độ sử dụng app. Kiểm tra tổng hợp không phải benchmark
-độ chính xác hay tốc độ của mô hình băng tải thực tế.
+Video kiểm thử là dữ liệu tổng hợp. Các unit test thiết bị có mock để kiểm tra lỗi
+cổng/driver có kiểm soát; mock chỉ nằm trong tests, không phải chế độ sử dụng app.
+Kiểm tra tổng hợp không phải benchmark độ chính xác hay tốc độ của mô hình băng
+tải thực tế.
 
-## Tài liệu
-
-- [Windows, camera, cổng Arduino và debug](docs/WINDOWS.md)
-- [Bảng I/O, các chân PLC chưa xác minh](docs/IO_MAP.md)
-- [Bằng chứng và giới hạn kiểm chứng](docs/VALIDATION.md)
-- [Backend, giới hạn và kết nối](docs/BACKEND.md)
-- [Kế hoạch phát triển](docs/PLAN.md)
-- [Các nội dung đã chốt và còn thiếu](docs/DECISIONS.md)
-- [Quy ước dữ liệu](docs/DATASET.md)
+## Cấu trúc dự án
 
 Mã backend trong src/vaa; UI trong main.py/config_ui.py. Dependency do
 pyproject.toml/uv.lock quản lý. Dữ liệu gốc, model và kết quả chạy không commit

@@ -32,3 +32,8 @@ nhat-ky.csv
 *.log
 *.log.*
 diagnostics.json
+
+# Tài liệu và script kiểm tra nội bộ
+/docs/
+/check_ui.py
+/check_system.py
