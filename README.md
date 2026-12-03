@@ -24,22 +24,33 @@ cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime 
 Không cần nhấn Start hoặc kích D7. Chế độ test dùng ảnh camera thật và detector
 hiện có, không cộng bộ đếm/ghi lượt nhận dạng và không tạo lệnh relay. App chặn
 vào test khi cổng Arduino còn mở/đang đóng, và chặn kết nối Arduino khi đang test.
-Màu Không rõ vẫn được hiển thị để hiệu chỉnh; lỗi ảnh/nhiều vật sẽ dừng test,
-cho lấy nền lại. Không mô phỏng cảm biến hoặc trạng thái PLC.
+Màu Không rõ vẫn được hiển thị để hiệu chỉnh. Khi thấy nhiều vùng trong test,
+preview chọn vật lớn nhất. Kiểm tra nền trống và vị trí ROI trước khi vận hành.
 
 ## Luồng sử dụng thật
 
-1. Mở Cấu hình hệ thống; chọn camera/cổng USB từ danh sách rồi Kết nối.
+Khởi động từ thư mục dự án với chế độ phù hợp:
+
+```powershell
+uv run main.py --sort-mode signals
+uv run main.py --sort-mode physical
+```
+
+`signals` dành cho test khi chưa gắn xi lanh. `physical` dành cho cơ cấu gạt thật.
+Cờ khóa lựa chọn chế độ cho đến khi thoát app. Với `uv run main.py`, chọn chế độ
+trong Cấu hình hệ thống.
+
+1. Mở Cấu hình hệ thống, chọn camera và cổng USB rồi nhấn **Kết nối**.
 2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
 3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
-4. Chờ firmware 2.1.0, D7/D8 có dữ liệu và D7/ROI trống rồi nhấn Start. Sau ACK START, cạnh D7 mở lượt màu; mỗi lượt cần ACK màu và khoảng trống trước vật tiếp.
-5. Stop gửi xung STOP và dừng nhận diện nhưng giữ nhật ký. Xóa bộ đếm cần xác nhận và không xóa lịch sử.
+4. Chờ firmware 4.3.1 và D7/D8 cùng ROI trống, rồi nhấn START. Arduino giữ RUN trên D5. Camera chốt màu trước D7.
+5. STOP tắt D5 và hủy lệnh màu. Chờ Arduino xác nhận STOP. Nhật ký được giữ khi dừng hoặc xóa bộ đếm.
 
 Chưa kết nối camera: khung ảnh trống với trạng thái chưa kết nối, tất cả bộ đếm
 bằng 0 và nhật ký rỗng. Không có ảnh mẫu, dữ liệu demo, confidence dựng sẵn hoặc
 nhánh giả lập trong luồng ứng dụng. Không tự mở camera trước khi người dùng chọn.
 
-Cảm biến → Arduino → Windows; camera → nhận màu → ghi SQLite → gửi màu về Arduino → ACK xung relay.
+Camera → Windows chốt màu và gửi lệnh → Uno ACK xếp hàng → cảm biến xác nhận vật tới trạm → Uno báo hoàn tất xung.
 Preview giữ một frame mới nhất nhưng nhận diện xử lý các frame đọc được trước
 khi cập nhật preview. Một vật đứng yên không được tính liên tục theo từng frame.
 
@@ -48,8 +59,11 @@ hiệu chuẩn. Màu không đủ rõ trả Không rõ. Bảng hiển thị tố
 Xuất CSV lấy toàn bộ sự kiện của phiên đang hiển thị, kể cả sau khi ngắt camera.
 
 Mất camera: dừng đọc/xử lý, xóa ảnh cuối, khóa Start/Stop; giữ kết quả đã ghi.
-Đổi ROI/HSV/nguồn ảnh sẽ yêu cầu kết nối và lấy nền lại. Lỗi nhiều vật trong ROI
-dừng nhận diện, vẫn giữ camera preview và cho lấy nền mới.
+Đổi ROI/HSV/nguồn ảnh sẽ yêu cầu kết nối và lấy nền lại. Các mảnh gần nhau được
+nối trước khi tính vùng vật. VAA hiển thị vị trí các vùng khi ảnh mơ hồ. Nếu
+nhiều vùng trong ROI, VAA hiển thị trạng thái mơ hồ. Vật cần có màu hợp lệ được
+xếp hàng trước khi D7 phát hiện vật.
+CLI ghi tọa độ các vùng phát hiện để đối chiếu với camera.
 
 ## Nhật ký và phần cứng
 
@@ -60,14 +74,45 @@ trong database. UI khởi động ở trạng thái mới, không tự nạp s�
 Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không tự ghi hình camera.
 
 App xác nhận firmware bằng nonce, tự nạp Uno nếu chưa đúng firmware, rồi mới
-cho Start/Stop/màu. Mapping: D2 đỏ, D3 xanh dương, D4 vàng, D5 Start, D6 Stop;
-D7/D8 là đầu vào cảm biến vật thể. Relay kích LOW, xung 150 ms.
+cho START/STOP/màu. D2 gạt đỏ tại D7, D3 gạt xanh tại D8, D4 báo vàng tại D8.
+D5 giữ RUN và D6 báo STOP. Các ngõ ra kích LOW.
 Xem [đấu dây/firmware](firmware/uno/README.md).
 Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
 
-Đã ghi nhận Uno R3, camera cao 35 cm, cách cảm biến đầu 5 cm và hai cảm biến cách
-nhau 10 cm. Xanh dương được xác nhận đi tới cuối băng tải. Chưa tự tính thời điểm gạt;
-PLC phụ trách cơ cấu theo I/O thực cần đối chiếu. ACK không chứng minh về khay.
+Camera đặt trước D7. D7 là mốc của cơ cấu gạt đỏ, D8 là mốc của cơ cấu gạt xanh.
+Vật vàng đi thẳng. Uno báo `VAA_ARRIVED` để app đếm vật tại trạm và `VAA_PULSED`
+sau khi hoàn tất xung. Cần quan sát cơ cấu thật để xác nhận vật về đúng khay.
+
+## Debug qua CLI
+
+Dùng `vaa-cli.cmd` trong `C:\Users\VIP\Projects\VAA`. Launcher nạp source từ
+chính thư mục chứa nó. Bản `D:\VAA` vẫn có firmware 2.1.0 và có thể nạp lại bản cũ
+nếu được mở. Để liệt kê camera và backend:
+
+```powershell
+.\vaa-cli.cmd
+```
+
+Giữ ROI trống trong lúc lấy nền. Ví dụ dùng webcam index 1 với DirectShow:
+
+```powershell
+.\vaa-cli.cmd --live-camera 60 --camera-index 1 --camera-backend 700 --resolution 640x480
+```
+
+Thêm `--port COM9 --no-start` để đối chiếu camera với D7/D8 khi băng dừng.
+Chế độ này không nạp lại firmware hoặc gửi START. Thêm riêng `--port COM9`
+để thử cả chu kỳ Arduino. Lượt thử sẽ gửi START khi ROI và
+D7/D8 trống ổn định, sau đó gửi STOP khi kết thúc. Đóng ứng dụng đang dùng camera hoặc
+cổng serial trước khi chạy. CLI xuất JSON từng dòng với lý do nhận diện, tọa độ
+`(x, y, rộng, cao)`, các vùng trước khi lọc, thời gian xử lý, cạnh cảm biến,
+ACK xếp hàng, vật đến trạm và xung Uno đã hoàn tất.
+
+Khi chưa gắn xi lanh, chạy cả băng với `--signals-only`. Cho cả ba màu qua D7
+và D8 để giữ đúng thứ tự. Vật đỏ vẫn phát D2 tại D7 và có sự kiện `passed` tại D8.
+
+```powershell
+.\vaa-cli.cmd --live-camera 120 --camera-index 1 --camera-backend 700 --resolution 640x480 --port COM9 --signals-only
+```
 
 ## Replay offline và kiểm tra
 

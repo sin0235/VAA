@@ -7,8 +7,9 @@ import tempfile
 from pathlib import Path
 
 COLORS = ("Đỏ", "Xanh dương", "Vàng")
+SORT_MODES = {"physical": "Gạt thật", "signals": "Chỉ xuất tín hiệu"}
 DEFAULTS = {
-    "camera": 0, "camera_identity": "", "resolution": "1280 × 720", "port": "", "baud": "9600",
+    "camera": 0, "camera_identity": "", "resolution": "640 × 480", "port": "", "baud": "115200",
     "x": 35, "y": 15, "width": 30, "height": 62,
     "area": 500, "frames": 3,
     "Đỏ": (170, 10, 100, 255, 70, 255),
@@ -16,6 +17,7 @@ DEFAULTS = {
     "Vàng": (20, 34, 100, 255, 80, 255),
     "background_delta": 25, "min_coverage": 0.6,
     "min_margin": 0.15, "exit_frames": 3,
+    "push_delay_ms": 0, "push_duration_ms": 350, "sort_mode": "physical",
 }
 
 
@@ -29,9 +31,12 @@ def validate_config(values):
         raise ValueError(f"Khóa cấu hình không được hỗ trợ: {sorted(extra)}")
     result = copy.deepcopy(DEFAULTS)
     result.update(values)
+    if not isinstance(result["sort_mode"], str) or result["sort_mode"] not in SORT_MODES:
+        raise ValueError("Chế độ phân loại không hợp lệ.")
     bounds = {"camera": (0, 100000), "x": (0, 100), "y": (0, 100),
               "width": (1, 100), "height": (1, 100), "area": (1, 10000000),
-              "frames": (1, 60), "background_delta": (1, 255), "exit_frames": (1, 60)}
+              "frames": (1, 60), "background_delta": (1, 255), "exit_frames": (1, 60),
+              "push_delay_ms": (0, 3000), "push_duration_ms": (50, 2000)}
     for key, (low, high) in bounds.items():
         value = result[key]
         if type(value) is not int or not low <= value <= high:

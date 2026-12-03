@@ -1,84 +1,86 @@
-# Arduino Uno R3 — firmware hệ thống
+# Arduino Uno R3 điều khiển phân loại
 
-Source: `vaa_bridge/vaa_bridge.ino`. App Windows kiểm tra firmware 2.1.0 ở 9600 baud.
-Nếu không nhận được phản hồi đúng phiên, app đóng COM, tải Arduino CLI chính thức
-(có kiểm SHA-256), cài Arduino AVR 1.8.8, biên dịch rồi nạp vào đúng cổng đã chọn.
-Nạp sẽ thay chương trình cũ trên Uno. Không rút USB trong lúc nạp. Đóng Serial Monitor
-và mọi app đang giữ cổng Uno được chọn trước khi kết nối. Lần đầu cần Internet.
+Firmware `vaa_bridge/vaa_bridge.ino` phiên bản 4.3.1. USB serial 115200 baud.
+Windows nhận diện màu từ camera. Arduino giữ RUN, theo dõi hai cảm biến và điều
+khiển các ngõ ra.
 
-## Đấu chân theo mapping đã giao
-
-| Chân Uno | Chức năng | Mức |
+| Chân Uno | Thiết bị | Logic |
 |---|---|---|
-| D2 | Relay đỏ | LOW kích, xung 150 ms |
-| D3 | Relay xanh dương | LOW kích, xung 150 ms |
-| D4 | Relay vàng | LOW kích, xung 150 ms |
-| D5 | Relay START | LOW kích, xung 150 ms |
-| D6 | Relay STOP | LOW kích, xung 150 ms |
-| D7 | Cảm biến vật thể đầu | LOW có vật, INPUT_PULLUP |
-| D8 | Cảm biến vật thể thứ hai | LOW có vật, INPUT_PULLUP |
+| D2 | Driver/relay gạt đỏ tại D7 | Xung LOW. Mặc định 350 ms, chỉnh được qua `VAA_CFG` |
+| D3 | Driver/relay gạt xanh tại D8 | Xung LOW. Mặc định 350 ms, chỉnh được qua `VAA_CFG` |
+| D4 | Đèn hoặc ngõ báo vàng tại D8 | Xung LOW 150 ms. Vật đi thẳng |
+| D5 | RUN của driver/relay băng tải | LOW từ START đến STOP/lỗi. HIGH khi dừng |
+| D6 | Đèn hoặc ngõ báo STOP | Xung LOW 150 ms. Băng tải dừng qua D5 |
+| D7 | Cảm biến trạm 1, sau vùng camera | INPUT_PULLUP. LOW có vật, HIGH trống |
+| D8 | Cảm biến trạm 2, sau trạm 1 | INPUT_PULLUP. LOW có vật, HIGH trống |
 
-Cần ít nhất **5 kênh relay** cho 5 tín hiệu; một module 4 kênh không đủ.
-Nguồn/GND và đầu vào relay phải tương thích Uno 5 V. D7/D8 chỉ nhận 0–5 V;
-ngõ ra cảm biến 12/24 V hoặc PNP cần mạch cách ly/chuyển mức phù hợp, không nối
-thẳng vào Uno. Tiếp điểm COM/NO relay đưa tín hiệu vào PLC theo sơ đồ PLC thực;
-chưa có model/sơ đồ đấu nên tài liệu này không gán chân PLC hoặc điện áp tải.
+Lọc dội cảm biến 25 ms khi có vật và 60 ms khi trống. D0/D1 dành cho USB serial.
+Driver/relay phải tương thích tín hiệu 5 V và ngõ kích LOW. Cấp nguồn tải qua
+driver hoặc tiếp điểm phù hợp. Ngõ cảm biến 12/24 V cần cách ly hoặc chuyển mức
+trước D7/D8. Ngõ RUN cần ở trạng thái an toàn khi Uno reset hoặc mất nguồn.
+Dừng khẩn cần mạch phần cứng phù hợp với cơ cấu thật.
 
-## Luồng thật
+## Luồng vận hành
 
-1. Chọn thiết bị trong app Windows, kết nối và chờ firmware xác nhận.
-2. Camera thấy ROI trống → Lấy nền trống → Start. Chỉ sau ACK START app mới chạy.
-3. Arduino chống dội 20 ms, gửi snapshot D7/D8 khi bắt tay và mỗi heartbeat,
-   cùng các cạnh có vật/hết vật. Snapshot không tự mở lượt; Start chỉ bật sau
-   nền hợp lệ, ROI trống và trạng thái mới của hai cảm biến.
-4. Cạnh có vật D7 mở một lượt nhận diện. Windows chờ màu ổn định trong ROI,
-   cấp product_id, ghi SQLite rồi gửi RED/BLUE/YELLOW. Không có cạnh D7 thì
-   không ghi lượt sản phẩm. Mỗi lượt chỉ gửi một màu, gắn token và command_id.
-5. Arduino phát xung màu, trả ACK sau khi kết thúc xung. UI ghi **Đã phát xung**,
-   không ghi phân loại cơ khí thành công vì chưa có phản hồi PLC.
-6. ACK màu chưa giải phóng lượt ngay: app còn chờ D7 trống và ROI trống đủ
-   exit_frames, sau đó mới nhận lượt kế. Giới hạn một lượt nhận dạng, không
-   khẳng định toàn băng tải chỉ có một vật.
-7. Xanh dương đi tới cuối băng tải theo xác nhận người dùng; vẫn phát BLUE/D3,
-   PLC không được kích nhầm xi lanh gạt đỏ/vàng cho màu đó.
-8. D8 hiện được gửi về Windows và ghi nhật ký; không mặc định là bằng chứng
-   gạt đúng sản phẩm. PLC chịu trách nhiệm định thời/vị trí gạt từ tín hiệu màu.
+1. Đặt camera trước D7 để Windows gửi màu theo thứ tự vật đi vào băng, trước
+   khi vật tới D7. Căn vị trí D7 và D8 theo hành trình gạt đỏ và gạt xanh.
+2. Để trống ROI và hai cảm biến rồi nhấn START. Uno giữ RUN qua D5.
+3. Uno ACK lệnh màu khi đưa vào hàng đợi. Tại D7, Uno gạt vật đỏ qua D2 và
+   chuyển vật xanh/vàng sang hàng đợi D8. Tại D8, Uno gạt xanh qua D3 hoặc
+   báo vàng qua D4. App đếm vật khi Uno báo tới trạm xử lý.
+4. Uno dừng nếu một cạnh cảm biến không có vật tương ứng trong hàng đợi,
+   hàng đợi đầy hoặc quá hạn 15 giây ở một chặng, xung cùng ngõ bị chồng
+   hoặc bỏ lỡ thời điểm phát. Mất heartbeat quá 4 giây cũng dừng RUN.
+5. STOP tắt D5, hủy hàng đợi và xung màu, nháy D6 rồi ACK. Kết nối lại ở
+   trạng thái dừng.
 
-Sau Start cần vùng trống đủ số frame cấu hình trước vật đầu và giữa hai vật.
-Một lượt D7 chỉ nhận một kết quả. Vật kế tiếp đến trước ACK và khoảng trống sẽ
-dừng; quá 10 giây chờ màu hoặc chờ vùng trống cũng dừng. Đây là timeout bảo vệ, không phải thời gian
-vận chuyển tính từ khoảng cách 5/10 cm. Nếu camera nhìn vật trước khi D7 kích,
-phải đặt lại ROI/cảm biến cho đúng thứ tự; chưa hỗ trợ ghép nhiều vật đồng thời.
+Ở chế độ **Chỉ xuất tín hiệu**, cả ba màu tiếp tục qua D8 theo thứ tự. Vật đỏ
+vẫn được đếm và phát D2 tại D7. Khi vật đỏ đi qua D8, Uno ghi `VAA_PASSED`
+cùng ID lệnh. Bộ đếm và các chân D2/D3/D4 giữ nguyên ở cạnh D8 của vật đỏ.
+Chọn chế độ khi kết nối. Uno xác nhận chế độ trước khi giao diện cho START.
+Trong chế độ test, Uno để ngõ màu nghỉ ít nhất 25 ms giữa hai xung cùng chân.
+Khe trống đo được từ 25 đến dưới 60 ms, sau đó có cạnh vật ổn định, sẽ
+báo `SHORT_GAP_D7` hoặc `SHORT_GAP_D8` và dừng trước khi lấy vật từ hàng đợi.
+Camera dừng lượt khi màu mới ổn định mà ROI chưa đủ frame trống ở giữa.
+Vật chạm nhau cùng màu có thể xuất hiện như một vật duy nhất.
 
-STOP ưu tiên hủy lệnh đang chờ; màu không rõ/lỗi nhận diện/mất camera sẽ yêu cầu
-STOP. Mất heartbeat 2 giây: firmware phát STOP và bỏ phiên. App chỉ duy trì RUN
-khi nhận frame camera mới; mất frame quá 1,5 giây sẽ dừng serial. Boot/phiên mới
-cũng phát STOP. Mỗi lần chỉ có một relay kích. ID lệnh chống phát lại xung trùng.
-Xung STOP chỉ dừng cơ khí nếu PLC thực sự được đấu/lập trình nhận nó; watchdog
-phần mềm không thay được mạch dừng khẩn phần cứng.
+Hai cảm biến chỉ báo có vật. Ghép màu theo thứ tự FIFO nên camera phải chốt
+đúng một màu cho mỗi vật và các vật phải qua theo thứ tự. Cần đủ khoảng cách
+để cảm biến về trạng thái trống giữa hai vật và tránh hai lượt đòi cùng một
+ngõ ra khi xung trước còn hiệu lực. Xung GPIO hoàn tất chỉ xác nhận tín hiệu
+tại Uno. Kiểm chứng relay, van và việc vật về đúng khay trên cơ cấu thật.
 
-## Giao thức ASCII, kết thúc LF
+## Test từng ngõ màu
 
-- `VAA_HELLO <nonce16hex>` → `VAA_READY 2.1.0 <nonce> CONTROL_5_S2`
-- `VAA_PING <nonce>`: heartbeat.
-- `VAA_CMD <nonce> <id> START|STOP|RED|BLUE|YELLOW`
+Dừng băng, để D7/D8 trống và giữ vùng gạt trống. Chạy từng lệnh, sau khi đóng
+tiến trình đang giữ COM9. Test giữ D5 ở trạng thái dừng.
+
+```powershell
+.\vaa-cli.cmd --port COM9 --pulse-relay red
+.\vaa-cli.cmd --port COM9 --pulse-relay blue
+.\vaa-cli.cmd --port COM9 --pulse-relay yellow
+```
+
+Đỏ kích D2, xanh kích D3, vàng kích D4. ACK test báo Uno đã hoàn tất xung.
+Nếu cảm biến phát hiện vật trong lúc test, Uno hủy xung.
+
+## Giao thức ASCII kết thúc LF
+
+- `VAA_HELLO <nonce16hex>` → `VAA_READY 4.3.1 <nonce> DIRECT_5_S2`.
+- `VAA_PING <nonce>` gia hạn heartbeat và yêu cầu snapshot cả hai cảm biến.
+- `VAA_MODE <nonce> PHYSICAL|SIGNALS` chọn chế độ khi băng dừng. Uno phản hồi
+  `VAA_MODE_OK <nonce> <mode>`.
+- `VAA_CFG <nonce> <delay_ms> <pulse_ms>` cấu hình độ trễ và độ dài xung D2/D3.
+- `VAA_CMD <nonce> <id> START|STOP|RED|BLUE|YELLOW|TEST_R|TEST_B|TEST_Y`.
 - `VAA_ACK <nonce> <id> <action>` hoặc `VAA_ERR <nonce> <id> <reason>`.
-- `VAA_SENSOR <nonce> <sequence> <1|2> <0|1>`: cạnh; 1 có vật.
-- `VAA_SNAPSHOT <nonce> <sequence> <1|2> <0|1>`: trạng thái ban đầu/heartbeat, không phải cạnh.
-- `VAA_FAULT <nonce> WATCHDOG`.
+- `VAA_SENSOR <nonce> <sequence> <1|2> <0|1>` báo cạnh.
+  `VAA_SNAPSHOT` dùng cùng cấu trúc để báo trạng thái. 1 biểu thị có vật.
+- `VAA_ARRIVED <nonce> <id> D7|D8` báo vật tới trạm gắn với lệnh màu.
+- `VAA_PASSED <nonce> <id> D8` ghi nhận vật đỏ đi tiếp qua D8 trong chế độ test.
+- `VAA_PULSED <nonce> <id> D2|D3|D4` báo xung của lệnh màu đã hoàn tất.
+- `VAA_FAULT <nonce> <reason>` báo Uno đã ngắt RUN. Kết nối lại sau khi vùng trống.
 
-Không tự chạy lại sau lỗi, không tự gửi lặp lệnh khi mất ACK. Kết nối lại rồi
-kiểm tra camera/nền và nhấn Start. Thời gian xung 150 ms, polarity LOW và logic
-PLC cần kiểm chứng với phần cứng thật trước khi chạy sản phẩm.
-
-Khi app báo lỗi, nhấn Stop để xác nhận dừng, xử lý vật đang dở, chờ vùng/cảm biến
-trống rồi mới Start. Lỗi nền/nhận diện cần lấy nền lại sau Stop. Không lấy nền để
-xóa lỗi khi đang STARTING/STOPPING/FAULT. Mất trạng thái cảm biến 1,5 giây cũng
-làm serial dừng và yêu cầu STOP; reconnect không tự chạy lại.
-
-## Lưu ý sau rà bảng I/O
-
-LOW/HIGH mô tả GPIO Uno, không phải mức tại PLC. INPUT_PULLUP có thể đọc trống
-khi dây cảm biến hở; snapshot không xác nhận cảm biến đã đấu đúng. Mất nguồn Uno
-không bảo đảm phát được xung STOP. Cần phân biệt rõ chân IN điều khiển, tiếp điểm
-relay và đối chiếu bảng chân PLC thực tế trước khi chạy cơ cấu.
+App xác nhận firmware trước khi phát lệnh. Đóng tiến trình giữ cổng
+serial trước khi nạp bằng
+`arduino-cli compile --fqbn arduino:avr:uno --upload --port COM9 firmware/uno/vaa_bridge`.
+Dùng cổng thực tế của Uno.

@@ -3,9 +3,9 @@
   "values": {
     "camera": 0,
     "camera_identity": "",
-    "resolution": "1280 × 720",
+    "resolution": "640 × 480",
     "port": "",
-    "baud": "9600",
+    "baud": "115200",
     "x": 35,
     "y": 15,
     "width": 30,
@@ -39,6 +39,8 @@
     "background_delta": 25,
     "min_coverage": 0.6,
     "min_margin": 0.15,
-    "exit_frames": 3
+    "exit_frames": 3,
+    "push_delay_ms": 0,
+    "push_duration_ms": 350
   }
 }

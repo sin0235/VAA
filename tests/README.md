@@ -8,5 +8,5 @@ chạy trên một OS để khẳng định toàn bộ đã được kiểm tra 
 
 Mock chỉ ở tests lỗi có kiểm soát. Fixture ảnh/video và PTY là dữ liệu/môi trường
 kiểm tra, không có chế độ mock trong main.py. Không dùng kết quả tổng hợp làm
-accuracy/latency camera thật hoặc xác nhận PLC/relay/xi lanh.
+accuracy/latency camera thật hoặc xác nhận relay/xi lanh.
 Các bài này không thay kiểm thử độ trễ trên phần cứng/máy Windows đích.

@@ -10,10 +10,10 @@ from pathlib import Path
 import cv2
 import serial
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, QStandardPaths
-from vaa.config import DEFAULTS, validate_config
+from vaa.config import DEFAULTS, SORT_MODES, validate_config
 from vaa.live import LiveRecognition
-from vaa.devices.discovery import camera_backend_name, discover_cameras, discover_serial_ports
-from vaa.devices.handshake import FirmwareHandshake, LineDecoder, command_packet, parse_reply, parse_sensor, FIRMWARE_VERSION
+from vaa.devices.discovery import camera_backend_name, directshow_fallback, discover_cameras, discover_serial_ports
+from vaa.devices.handshake import FirmwareHandshake, LineDecoder, command_packet, config_packet, mode_packet, parse_reply, parse_sensor, parse_station_event, FIRMWARE_VERSION
 from vaa.devices.programmer import ArduinoProgrammer
 
 log = logging.getLogger(__name__)
@@ -45,21 +45,28 @@ class CameraFrame:
     running: bool
     calibrated: bool
     testing: bool = False
+    index: int = 0
+    processing_ms: float = 0.0
+    backend: int | None = None
+    device_index: int | None = None
 
 
 class CameraWorker(QThread):
     status = Signal(str, str)
 
-    def __init__(self, device, config, database):
+    def __init__(self, device, config, database, *, auto_calibrate=True, fallback=None):
         super().__init__()
         self.device = device
+        self.fallback = fallback
         self.config = validate_config(config)
         self.database = database
+        self.auto_calibrate = auto_calibrate
         self._lock = Lock()
         self._frame = None
         self.commands = Queue(maxsize=8)
         self.events = Queue(maxsize=128)
         self.stop_requested = Event()
+        self.stop_token = None
 
     def take_frame(self):
         with self._lock:
@@ -78,7 +85,9 @@ class CameraWorker(QThread):
         if command not in ("calibrate", "start", "stop", "reset", "export", "hardware", "prepare_start", "fail", "camera_test"):
             raise ValueError("Lệnh nhận diện không hợp lệ.")
         if command == "stop":
-            self.stop_requested.set()
+            with self._lock:
+                self.stop_token = payload
+                self.stop_requested.set()
             return
         try:
             self.commands.put_nowait((command, payload))
@@ -96,38 +105,57 @@ class CameraWorker(QThread):
         runtime = LiveRecognition(self.config, self.database)
         close_reason = "Đã đóng hoặc ngắt camera theo yêu cầu."
         try:
-            backend_name = camera_backend_name(self.device.backend)
-            log.info("camera.open.begin name=%s index=%s backend=%s(%s) requested=%s",self.device.name if hasattr(self.device,"name") else "video",self.device.index,backend_name,self.device.backend,self.config["resolution"])
+            device = self.device
             started_at = time.monotonic()
-            capture = cv2.VideoCapture(self.device.index, self.device.backend)
+            backend_name = camera_backend_name(device.backend)
+            log.info("camera.open.begin name=%s index=%s backend=%s(%s) requested=%s",
+                     getattr(device, "name", "video"), device.index, backend_name, device.backend, self.config["resolution"])
+            capture = cv2.VideoCapture(device.index, device.backend)
+            if not capture.isOpened() and self.fallback:
+                capture.release()
+                capture = None
+                device = self.fallback
+                backend_name = camera_backend_name(device.backend)
+                log.info("camera.open.fallback index=%s backend=%s", device.index, backend_name)
+                capture = cv2.VideoCapture(device.index, device.backend)
             log.info("camera.open.result opened=%s elapsed_ms=%.1f",capture.isOpened(),(time.monotonic()-started_at)*1000)
             if not capture.isOpened():
-                raise OSError(f"Không mở được camera bằng {backend_name} (index={self.device.index}). Xem app.log; kiểm tra camera đang bị ứng dụng khác giữ hoặc quyền camera Windows.")
+                raise OSError(f"Không mở được camera bằng {backend_name} (index={device.index}). Xem app.log; kiểm tra camera đang bị ứng dụng khác giữ hoặc quyền camera Windows.")
             width, height = (int(value.strip()) for value in self.config["resolution"].split("×"))
             width_ok = capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             height_ok = capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             log.info("camera.resolution.request width=%s height=%s accepted_width=%s accepted_height=%s",width,height,width_ok,height_ok)
             log.debug("camera.read.first.begin")
-            first, index, origin = True, 0, time.monotonic()
+            first, index, origin, missed_reads = True, 0, time.monotonic(), 0
             while not self.isInterruptionRequested():
                 ok, frame = capture.read()
                 if not ok or frame is None or not frame.size:
-                    raise OSError(f"Camera {backend_name} mở được nhưng đọc frame thất bại (frame={index}). Xem app.log và lỗi OpenCV trong terminal debug.")
+                    missed_reads += 1
+                    if first or missed_reads >= 15:
+                        raise OSError(f"Camera {backend_name} mở được nhưng đọc frame thất bại (frame={index}). Xem app.log và lỗi OpenCV trong terminal debug.")
+                    time.sleep(0.02)
+                    continue
+                missed_reads = 0
                 if first:
                     h, w = frame.shape[:2]
                     log.info("camera.first_frame shape=%s dtype=%s backend=%s elapsed_ms=%.1f",frame.shape,frame.dtype,backend_name,(time.monotonic()-started_at)*1000)
                     self.status.emit("open", f"Camera đang mở · {w} × {h} · {backend_name}")
                     first = False
                 if self.stop_requested.is_set():
+                    with self._lock:
+                        stop_token = self.stop_token
+                        self.stop_requested.clear()
+                    log.info("recognition.stop requested")
+                    self.publish(runtime.stop(stop_token))
+                    # STOP has priority, but its serial sent/ACK may already be queued.
                     while True:
                         try:
-                            self.commands.get_nowait()
+                            queued, detail = self.commands.get_nowait()
                         except Empty:
                             break
-                    log.info("recognition.stop requested")
-                    self.publish(runtime.stop())
-                    self.stop_requested.clear()
-                if index == AUTO_BACKGROUND_FRAME and runtime.session is None:
+                        if queued == "hardware":
+                            self.publish(runtime.hardware(detail))
+                if self.auto_calibrate and index == AUTO_BACKGROUND_FRAME and runtime.session is None:
                     # shortcut: giả định ROI trống lúc mở camera; có vật thì nhấn Lấy nền trống để chụp lại.
                     try:
                         self.publish(runtime.calibrate(frame))
@@ -158,7 +186,8 @@ class CameraWorker(QThread):
                         event = runtime.fail(str(error))
                     self.publish(event)
                 try:
-                    detection, event = runtime.process(frame, index, (time.monotonic() - origin) * 1000)
+                    processing_start = time.monotonic()
+                    detection, event = runtime.process(frame, index, (processing_start - origin) * 1000)
                 except ValueError as error:
                     log.exception("recognition.frame.failed index=%s",index)
                     detection = None
@@ -170,7 +199,9 @@ class CameraWorker(QThread):
                 running = runtime.session is not None and runtime.session.state == "running" and (not runtime.hardware_mode or runtime.cycle.state == "RUNNING")
                 calibrated = runtime.session is not None and runtime.session.state != "fault"
                 with self._lock:
-                    self._frame = CameraFrame(frame, detection, running, calibrated, runtime.camera_test)
+                    self._frame = CameraFrame(frame, detection, running, calibrated, runtime.camera_test,
+                                              index, (time.monotonic() - processing_start) * 1000,
+                                              device.backend, device.index)
                 index += 1
                 self.msleep(5)
         except Exception as error:
@@ -194,9 +225,11 @@ class SerialWorker(QThread):
     status = Signal(str, str)
     event = Signal(object)
 
-    def __init__(self, port, baud):
+    def __init__(self, port, baud, *, auto_program=True, push_delay_ms=0, push_duration_ms=350, sort_mode="physical"):
         super().__init__()
         self.port, self.baud = port, baud
+        self.sort_mode = sort_mode
+        self.auto_program = auto_program
         self.commands = Queue(maxsize=16)
         self.stop_requested = Event()
         self.ready = False
@@ -204,6 +237,14 @@ class SerialWorker(QThread):
         self.last_received = 0
         self.stop_token = None
         self.stop_lock = Lock()
+        self._timing_lock = Lock()
+        self._timing = (int(push_delay_ms), int(push_duration_ms))
+        self._timing_dirty = True
+
+    def set_timing(self, push_delay_ms, push_duration_ms):
+        with self._timing_lock:
+            self._timing = (int(push_delay_ms), int(push_duration_ms))
+            self._timing_dirty = True
 
     def submit(self, action, token=None):
         if not self.ready:
@@ -225,11 +266,11 @@ class SerialWorker(QThread):
         nonce = secrets.token_hex(8)
         command_id = 0
         try:
-            if int(self.baud) != 9600:
-                raise ValueError("Firmware hệ thống dùng 9600 baud; chọn lại 9600.")
+            if int(self.baud) != 115200:
+                raise ValueError("Firmware hệ thống dùng 115200 baud; chọn lại 115200.")
             for attempt in range(2):
                 decoder, initial = LineDecoder(), []
-                connection = serial.Serial(self.port, 9600, timeout=.05, write_timeout=.5)
+                connection = serial.Serial(self.port, 115200, timeout=.05, write_timeout=.5)
                 self.status.emit("open", f"{self.port}: đang xác nhận firmware…")
                 handshake = FirmwareHandshake(nonce, time.monotonic())
                 while not self.isInterruptionRequested() and not handshake.timed_out(time.monotonic()):
@@ -248,13 +289,29 @@ class SerialWorker(QThread):
                     break
                 connection.close()
                 connection = None
+                if not self.auto_program:
+                    raise OSError(f"Arduino chưa xác nhận firmware {FIRMWARE_VERSION}. Chế độ quan sát không nạp firmware.")
                 if attempt:
                     raise OSError("Đã nạp nhưng firmware không phản hồi; xem app.log.")
                 workspace = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))/"arduino"
                 ArduinoProgrammer(workspace, lambda text: self.status.emit("programming", text), self.isInterruptionRequested).upload(self.port)
                 nonce = secrets.token_hex(8)
+            self.write(connection, mode_packet(nonce, self.sort_mode))
+            expected_mode = f"VAA_MODE_OK {nonce} {self.sort_mode.upper()}".encode("ascii")
+            mode_deadline = time.monotonic() + 1.5
+            while not self.isInterruptionRequested() and time.monotonic() < mode_deadline:
+                lines = decoder.feed(connection.read(256))
+                initial.extend(lines)
+                if expected_mode in lines:
+                    break
+            else:
+                if self.isInterruptionRequested():
+                    return
+                raise OSError("Arduino chưa xác nhận chế độ phân loại.")
+            connection.timeout = .02
             self.ready = True
-            self.status.emit("ready", f"{self.port}: firmware {FIRMWARE_VERSION} · cảm biến D7/D8 · relay D2–D6")
+            mode_label = SORT_MODES[self.sort_mode]
+            self.status.emit("ready", f"{self.port}: firmware {FIRMWARE_VERSION} · {mode_label} · D7/D8")
             pending, running = None, False
             next_ping = 0
             sensor_sequence = 0
@@ -265,6 +322,11 @@ class SerialWorker(QThread):
                     raise OSError("Arduino không gửi trạng thái cảm biến trong 1,5 giây; kiểm tra USB/firmware.")
                 if running and now > self.lease:
                     raise OSError("Không có frame camera mới; đã dừng hệ thống.")
+                with self._timing_lock:
+                    send_timing = self._timing if self._timing_dirty else None
+                    self._timing_dirty = False
+                if send_timing is not None:
+                    self.write(connection, config_packet(nonce, send_timing[0], send_timing[1]))
                 if now >= next_ping:
                     self.write(connection, f"VAA_PING {nonce}\n".encode())
                     next_ping = now + .4
@@ -289,18 +351,29 @@ class SerialWorker(QThread):
                         raise OSError("Camera chưa có frame mới để Start.")
                     command_id += 1
                     self.write(connection, command_packet(nonce, command_id, action))
-                    pending = (command_id, action, token, now + 1.5)
+                    ack_timeout = 11.0 if action in ("RED", "BLUE", "YELLOW") else 1.5
+                    pending = (command_id, action, token, now + ack_timeout)
                     self.event.emit({"kind":"sent", "action":action, "token":token, "command_id":command_id, "session":nonce})
-                lines, initial = initial + decoder.feed(connection.read(256)), []
+                waiting = min(connection.in_waiting, 256)
+                lines, initial = initial + decoder.feed(connection.read(waiting or 1)), []
                 for line in lines:
                     reply = parse_reply(line, nonce)
                     if reply and pending and reply[1] == pending[0]:
                         _, expected, token, _ = pending
-                        if reply[0] != "VAA_ACK" or reply[2] != expected:
+                        if (reply[0] == "VAA_ERR" and expected in ("RED", "BLUE", "YELLOW")
+                                and reply[2] in ("PRODUCT_TIMEOUT", "NO_PRODUCT")):
+                            self.event.emit({"kind":"skipped", "action":expected, "token":token,
+                                             "command_id":reply[1], "session":nonce, "reason":reply[2]})
+                            pending = None
+                        elif reply[0] != "VAA_ACK" or reply[2] != expected:
                             raise OSError(f"Arduino từ chối {expected}: {reply[2]}")
-                        running = expected == "START" or (running and expected != "STOP")
-                        self.event.emit({"kind":"ack", "action":expected, "token":token, "command_id":reply[1], "session":nonce})
-                        pending = None
+                        else:
+                            running = expected == "START" or (running and expected != "STOP")
+                            self.event.emit({"kind":"ack", "action":expected, "token":token, "command_id":reply[1], "session":nonce})
+                            pending = None
+                    station_event = parse_station_event(line, nonce)
+                    if station_event:
+                        self.event.emit(station_event)
                     sensor_event = parse_sensor(line, nonce)
                     if sensor_event and sensor_event["sequence"] > sensor_sequence:
                         sensor_sequence = sensor_event["sequence"]
@@ -309,7 +382,8 @@ class SerialWorker(QThread):
                     if line.startswith(b"VAA_BOOT "):
                         raise OSError("Arduino đã reset; kết nối lại và kiểm tra vật trước khi Start.")
                     if line.startswith(f"VAA_FAULT {nonce} ".encode()):
-                        raise OSError("Arduino báo watchdog; hệ thống đã dừng.")
+                        reason = line.split(maxsplit=2)[-1].decode("ascii", errors="replace")
+                        raise OSError(f"Arduino đã dừng hệ thống: {reason}.")
                 if pending and time.monotonic() > pending[3]:
                     raise OSError("Arduino không ACK lệnh; không tự gửi lặp xung relay.")
         except Exception as error:
@@ -337,8 +411,11 @@ class DeviceConnections(QObject):
     recognition = Signal(object)
     hardware = Signal(object)
 
-    def __init__(self, parent=None, database=None):
+    def __init__(self, parent=None, database=None, *, auto_calibrate=True, auto_program=True):
         super().__init__(parent)
+        self.auto_calibrate = auto_calibrate
+        self.auto_program = auto_program
+        self.timing = (DEFAULTS["push_delay_ms"], DEFAULTS["push_duration_ms"])
         self.database = database or Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / "live.sqlite3"
         self.workers = {"camera": None, "serial": None}
         self.keys = {"camera": None, "serial": None}
@@ -349,7 +426,7 @@ class DeviceConnections(QObject):
         self.sensor_events = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reconcile)
-        self.timer.start(50)
+        self.timer.start(15)
 
     def configure(self, values, cameras, ports):
         values = validate_config(values)
@@ -361,11 +438,13 @@ class DeviceConnections(QObject):
             raise ValueError("Camera đã chọn không còn trong danh sách. Hãy làm mới thiết bị.")
         if values["port"] and not any(item.port == values["port"] for item in ports):
             raise ValueError("Cổng USB đã chọn không còn trong danh sách. Hãy làm mới thiết bị.")
-        camera_values = {**values, "port": "", "baud": DEFAULTS["baud"]}
+        self.update_timing(values["push_delay_ms"], values["push_duration_ms"])
+        camera_values = {**values, "port": "", "baud": DEFAULTS["baud"], "push_delay_ms": DEFAULTS["push_delay_ms"], "push_duration_ms": DEFAULTS["push_duration_ms"]}
         if self.system_requested or self.camera_test_requested:
             self.stop_system()
-        self.desired = {"camera": (selected, json.dumps(camera_values, sort_keys=True)) if selected else None,
-                        "serial": (values["port"], values["baud"]) if values["port"] else None}
+        fallback = directshow_fallback(selected, cameras)
+        self.desired = {"camera": (selected, json.dumps(camera_values, sort_keys=True), fallback) if selected else None,
+                        "serial": (values["port"], values["baud"], values["sort_mode"]) if values["port"] else None}
         self.failed.clear()
         self.reconcile()
 
@@ -393,7 +472,10 @@ class DeviceConnections(QObject):
                     self.status.emit(kind, "closed", "Chưa kết nối")
             if desired is None or (kind, desired) in self.failed:
                 continue
-            worker = CameraWorker(desired[0], json.loads(desired[1]), self.database) if kind == "camera" else SerialWorker(*desired)
+            worker = (CameraWorker(desired[0], json.loads(desired[1]), self.database,
+                                   auto_calibrate=self.auto_calibrate, fallback=desired[2])
+                      if kind == "camera" else SerialWorker(*desired[:2], auto_program=self.auto_program, push_delay_ms=self.timing[0],
+                                        push_duration_ms=self.timing[1], sort_mode=desired[2]))
             if kind == "serial":
                 self.invalidate_serial("Đang mở phiên Arduino mới.")
                 worker.event.connect(lambda event, w=worker: self.hardware_report(w, event))
@@ -493,15 +575,17 @@ class DeviceConnections(QObject):
             else:
                 self.camera_test_requested = False
             return
+        worker = self.workers["serial"]
+        serial_ready = worker and worker.ready and worker.isRunning() and not worker.isInterruptionRequested()
+        stop_token = secrets.token_hex(16) if serial_ready and not reason else None
         camera = self.workers["camera"]
         if camera and camera.isRunning() and not camera.isInterruptionRequested():
             try:
-                camera.submit("fail", reason) if reason else camera.submit("stop")
+                camera.submit("fail", reason) if reason else camera.submit("stop", stop_token)
             except ValueError:
                 camera.requestInterruption()
-        worker = self.workers["serial"]
-        if worker and worker.ready and worker.isRunning():
-            worker.submit("STOP")
+        if serial_ready:
+            worker.submit("STOP", stop_token)
 
     def take_frame(self):
         worker = self.workers["camera"]
@@ -535,8 +619,15 @@ class DeviceConnections(QObject):
         self.desired["camera"] = None
         self.reconcile()
 
-    def disconnect(self):
-        self.stop_system()
+    def update_timing(self, push_delay_ms, push_duration_ms):
+        self.timing = (int(push_delay_ms), int(push_duration_ms))
+        worker = self.workers.get("serial")
+        if worker is not None:
+            worker.set_timing(*self.timing)
+
+    def disconnect(self, *, already_stopped=False):
+        if not already_stopped:
+            self.stop_system()
         self.invalidate_serial("Đã ngắt Arduino.")
         self.desired = {"camera": None, "serial": None}
         self.failed.clear()

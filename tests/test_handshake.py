@@ -1,12 +1,12 @@
 """Giao thức nhận dạng không chấp nhận phản hồi sai nonce hoặc phiên bản."""
 import unittest
-from vaa.devices.handshake import FirmwareHandshake, parse_sensor, LineDecoder
+from vaa.devices.handshake import FirmwareHandshake, parse_sensor, parse_station_event, LineDecoder, mode_packet
 
 
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.handshake = FirmwareHandshake("0123456789abcdef",0)
-        self.reply = b"VAA_READY 2.1.0 0123456789abcdef CONTROL_5_S2\n"
+        self.reply = b"VAA_READY 4.3.1 0123456789abcdef DIRECT_5_S2\n"
 
     def test_request_retry_and_timeout_bounded(self):
         self.assertEqual(self.handshake.request(0),b"VAA_HELLO 0123456789abcdef\n")
@@ -22,9 +22,9 @@ class HandshakeTests(unittest.TestCase):
         self.assertFalse(self.handshake.timed_out(10))
 
     def test_wrong_version_nonce_and_capability_not_verified(self):
-        for reply in (self.reply.replace(b"VAA_READY 2.1.0",b"VAA_READY 3"),
+        for reply in (self.reply.replace(b"VAA_READY 4.3.1",b"VAA_READY 2.1.0"),
                       self.reply.replace(b"0123456789abcdef",b"1123456789abcdef"),
-                      self.reply.replace(b"CONTROL_5_S2",b"ACTUATE"),b"READY\n"):
+                      self.reply.replace(b"DIRECT_5_S2",b"CONTROL_5_S2"),b"READY\n"):
             self.assertFalse(self.handshake.feed(reply))
 
     def test_overlong_line_discarded_without_accepting_suffix(self):
@@ -39,6 +39,17 @@ class HandshakeTests(unittest.TestCase):
 
 
 class SensorProtocolTests(unittest.TestCase):
+    def test_station_events_correlate_command_and_reject_wrong_points(self):
+        nonce = "0123456789abcdef"
+        self.assertEqual(parse_station_event(f"VAA_ARRIVED {nonce} 42 D8".encode(), nonce),
+                         {"kind": "arrived", "command_id": 42, "point": "D8", "session": nonce})
+        self.assertEqual(parse_station_event(f"VAA_PULSED {nonce} 42 D3".encode(), nonce)["kind"], "pulsed")
+        self.assertEqual(parse_station_event(f"VAA_PASSED {nonce} 42 D8".encode(), nonce)["kind"], "passed")
+        self.assertIsNone(parse_station_event(f"VAA_PASSED {nonce} 42 D7".encode(), nonce))
+        self.assertEqual(mode_packet(nonce, "signals"), f"VAA_MODE {nonce} SIGNALS\n".encode())
+        self.assertIsNone(parse_station_event(f"VAA_ARRIVED {nonce} 42 D2".encode(), nonce))
+        self.assertIsNone(parse_station_event(f"VAA_PULSED {nonce} 0 D3".encode(), nonce))
+
     def test_snapshot_distinct_from_edge_and_framing_bounded(self):
         nonce="0123456789abcdef"
         event=parse_sensor(f"VAA_SNAPSHOT {nonce} 1 1 0".encode(),nonce)

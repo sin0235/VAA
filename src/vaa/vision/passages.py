@@ -21,9 +21,22 @@ class PassageTracker:
         self.streak = self.empty_frames = 0
         self.score_sum = 0.0
 
-    def update(self, detection):
+    def reset_for_product(self):
+        self.blocked = False
+        self.candidate = None
+        self.streak = 0
+        self.score_sum = 0.0
+
+    def update(self, detection, *, allow_unknown=True, count_candidate=True):
         if not isinstance(detection, Detection) or detection.label not in (*COLORS, "Không rõ", None) or not 0 <= detection.score <= 1:
             raise ValueError("Kết quả nhận diện không hợp lệ.")
+        if (detection.reason == "multiple_objects" or (not allow_unknown and detection.label == "Không rõ")
+                or (not count_candidate and detection.label is not None)):
+            self.empty_frames = 0
+            self.candidate = None
+            self.streak = 0
+            self.score_sum = 0.0
+            return None
         if detection.label is None:
             self.empty_frames += 1
             self.candidate = None

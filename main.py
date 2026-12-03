@@ -1,24 +1,27 @@
-"""Giám sát camera, lượt nhận dạng và I/O thật; không suy ra trạng thái PLC."""
+"""Giám sát camera, lượt nhận dạng và I/O của Arduino."""
 import sys
 import os
 import logging
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+
 if "--debug" in sys.argv:
     os.environ.setdefault("OPENCV_LOG_LEVEL", "DEBUG")
     os.environ.setdefault("OPENCV_VIDEOIO_DEBUG", "1")
 from datetime import datetime
 from config_ui import Configuration
-from vaa.config import DEFAULTS, validate_config
+from vaa.config import SORT_MODES
 from vaa.devices.workers import DeviceConnections
 from vaa.ui.export import ExportWorker
 from vaa.diagnostics import configure_logging, install_exception_hooks
-from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QDateTime, QRectF, QPointF, QSize
 from PySide6.QtGui import QImage, QIcon, QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel,
     QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QSizePolicy, QFileDialog, QMessageBox)
 
-ROOT = Path(__file__).resolve().parent
 TEST_CAMERA_TIP = "Xem màu/confidence từ camera; không cần cảm biến, không ghi lượt hoặc gửi relay. Ngắt Arduino trước."
 log = logging.getLogger("vaa.ui")
 
@@ -91,6 +94,11 @@ class CameraPreview(QWidget):
         p.setPen(QPen(QColor("#63cfb3"), 2, Qt.DashLine))
         p.drawRect(QRectF(left+x*fitted.width()/100, top+y*fitted.height()/100,
                          width*fitted.width()/100, height*fitted.height()/100))
+        if self.detection is not None and self.detection.regions:
+            sx, sy = fitted.width()/self.image.width(), fitted.height()/self.image.height()
+            p.setPen(QPen(QColor("#e8ac50"), 2, Qt.DashLine))
+            for x, y, width, height in self.detection.regions:
+                p.drawRect(QRectF(left+x*sx, top+y*sy, width*sx, height*sy))
         if self.detection is not None and self.detection.label is not None and self.detection.bbox is not None:
             x, y, width, height = self.detection.bbox
             sx, sy = fitted.width()/self.image.width(), fitted.height()/self.image.height()
@@ -112,9 +120,10 @@ class CameraPreview(QWidget):
 
 
 class Window(QMainWindow):
-    def __init__(self, database=None):
+    def __init__(self, database=None, *, sort_mode=None):
         super().__init__()
-        self.setWindowTitle("VAA • Hệ thống phân loại sản phẩm theo màu sắc")
+        title = "VAA • Hệ thống phân loại sản phẩm theo màu sắc"
+        self.setWindowTitle(f"{title} · {SORT_MODES[sort_mode]}" if sort_mode else title)
         self.resize(1600, 900)
         self.setMinimumSize(1280, 800)
         root = QWidget()
@@ -167,7 +176,7 @@ class Window(QMainWindow):
         c.addStretch()
         left.addWidget(teacher, 2)
         project, c = panel("Thông tin đề tài", icon="file")
-        for title, text in [("Tên đề tài", "Hệ thống phân loại sản phẩm theo màu sắc"), ("Công nghệ", "Camera, OpenCV, Arduino, PLC FX3U"), ("Thiết bị", "Camera, Arduino Uno, relay, PLC FX3U")]:
+        for title, text in [("Tên đề tài", "Hệ thống phân loại sản phẩm theo màu sắc"), ("Công nghệ", "Camera, OpenCV và Arduino"), ("Thiết bị", "Camera, Arduino Uno và relay/driver")]:
             c.addSpacing(8)
             c.addWidget(label(title, "fieldLabel"))
             c.addWidget(label(text, "", True))
@@ -189,11 +198,7 @@ class Window(QMainWindow):
         self.detection_label = label("Chưa có kết quả", "muted")
         row.addWidget(self.detection_label)
         row.addStretch()
-        self.calibrate = QPushButton("Lấy nền trống")
-        self.calibrate.setToolTip("Để trống vùng nhận diện trước khi lấy nền. Dừng nhận diện để lấy lại nền.")
-        self.calibrate.setEnabled(False)
-        self.calibrate.clicked.connect(lambda: self.send_command("calibrate"))
-        row.addWidget(self.calibrate)
+
         row.addWidget(self.preview_toggle)
         c.addLayout(row)
         top.addWidget(camera, 62)
@@ -239,11 +244,11 @@ class Window(QMainWindow):
         devices.setMinimumHeight(122)
         c.setSpacing(6)
         self.device_labels = {}
-        for text in ("Camera", "Arduino Uno R3", "PLC FX3U"):
+        for text in ("Camera", "Arduino Uno R3", "RUN · D5", "Cảm biến 1 · D7", "Cảm biến 2 · D8"):
             row = QHBoxLayout()
             row.addWidget(label("○  " + text))
             row.addStretch()
-            state = label("Chưa có dữ liệu" if text.startswith("Cảm biến") else "Chưa kết nối" if text != "PLC FX3U" else "Chưa có phản hồi", "connectionState")
+            state = label("Chưa kết nối" if text in ("Camera", "Arduino Uno R3") else "—", "connectionState")
             state.setToolTip(state.text())
             self.device_labels[text] = state
             row.addWidget(state)
@@ -358,7 +363,7 @@ class Window(QMainWindow):
         self.configuration_dialog.setMinimumSize(1050, 780)
         dialog_layout = QVBoxLayout(self.configuration_dialog)
         dialog_layout.setContentsMargins(18, 12, 18, 12)
-        self.configuration = Configuration()
+        self.configuration = Configuration(sort_mode=sort_mode)
         self.configuration.applied.connect(self.apply_configuration)
         dialog_layout.addWidget(self.configuration)
         self.configuration.close_requested.connect(self.configuration_dialog.close)
@@ -383,7 +388,7 @@ class Window(QMainWindow):
         self.session_id = None
         self.export_worker = None
         self.detection_number = 0
-        self.applied_config = validate_config(DEFAULTS)
+        self.applied_config = self.configuration.values.copy()
         self.sync_controls()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_clock)
@@ -408,13 +413,14 @@ class Window(QMainWindow):
                 self.start_pending = True
             else:
                 self.connections.stop_system()
-                self.system_running = False
                 self.start_pending = False
         except ValueError as error:
             self.notice.setText(str(error))
         self.sync_controls()
 
     def hardware_event(self, event):
+        if event["kind"] == "ack" and event["action"] in ("START", "STOP"):
+            self.device_labels["RUN · D5"].setText("Đang chạy" if event["action"] == "START" else "Đã dừng")
         if event["kind"] in ("sensor", "snapshot"):
             target = self.device_labels[f"Cảm biến {event['sensor']} · D{6 + event['sensor']}"]
             target.setText(f"D{6+event['sensor']}: " + ("Có vật" if event["active"] else "Trống"))
@@ -446,7 +452,8 @@ class Window(QMainWindow):
         self.preview.update()
 
     def apply_configuration(self, values):
-        changed = any(values[key] != self.applied_config[key] for key in values if key not in ("port", "baud"))
+        changed = any(values[key] != self.applied_config[key] for key in values if key not in ("port", "baud", "push_delay_ms", "push_duration_ms"))
+        self.connections.update_timing(values["push_delay_ms"], values["push_duration_ms"])
         if changed and self.connections.workers["camera"] is not None:
             self.connections.disconnect_camera()
             self.device_status("camera", "closed", "Cấu hình nhận diện đã đổi. Kết nối lại và lấy nền trống mới.")
@@ -456,7 +463,7 @@ class Window(QMainWindow):
         port = values["port"] or "Chưa chọn cổng"
         camera = next((item.name.split(" · ")[0] for item in self.configuration.cameras if item.identity == values["camera_identity"]), "Chưa chọn camera")
         self.connection_summary.setText(f"Đã chọn: {port} · {camera}")
-        self.notice.setText("Đã cập nhật cấu hình. Kết nối camera, lấy nền trống rồi nhấn Start.")
+        self.notice.setText(f"Đã cập nhật cấu hình (trễ đẩy {values['push_delay_ms']} ms, giữ {values['push_duration_ms']} ms).")
 
     def connect_devices(self, values):
         try:
@@ -470,13 +477,12 @@ class Window(QMainWindow):
         self.test_camera.setChecked(testing)
         self.test_camera.setText("Dừng test" if testing else "Test camera")
         self.test_camera.setEnabled(self.camera_open and (testing or (self.calibrated and serial_absent and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")))
-        blocker = (None if testing else "Kết nối camera trước." if not self.camera_open else "Nhấn Lấy nền trống (để vùng ROI trống) trước."
+        blocker = (None if testing else "Kết nối camera trước." if not self.camera_open else "Đang tự động lấy nền từ camera..."
                    if not self.calibrated else "Ngắt Arduino và để trống cổng USB trước." if not serial_absent
                    else "Dừng nhận diện/Start trước." if self.recognizing or self.start_pending or self.cycle_state != "STOPPED" else None)
         self.test_camera.setToolTip(f"Chưa test được: {blocker}" if blocker else TEST_CAMERA_TIP)
         self.start.setEnabled(not testing and self.camera_open and self.calibrated and self.serial_ready and self.cycle_ready and not self.recognizing and not self.start_pending)
         self.stop.setEnabled(testing or self.serial_ready or self.recognizing or self.start_pending)
-        self.calibrate.setEnabled(not testing and self.camera_open and not self.recognizing and not self.start_pending and self.cycle_state == "STOPPED")
         self.preview_toggle.setEnabled(self.camera_open)
         self.reset.setEnabled(not testing and self.camera_open and self.calibrated and self.session_id is not None)
         self.export.setEnabled(self.session_id is not None and not (self.export_worker and self.export_worker.isRunning()))
@@ -509,6 +515,7 @@ class Window(QMainWindow):
             self.usb_state.setToolTip(text)
         if kind == "serial":
             self.serial_ready = state == "ready"
+            self.device_labels["RUN · D5"].setText("Đã dừng" if self.serial_ready else "—")
         if kind == "serial" and state != "ready":
             self.cycle_ready = False
             for sensor in (1, 2):
@@ -537,21 +544,21 @@ class Window(QMainWindow):
                 self.start_pending = cycle["state"] == "STARTING"
                 self.system_running = cycle["state"] == "RUNNING"
                 product = cycle["product_id"][:8] if cycle["product_id"] else "—"
-                phase = {"IDLE":"Chờ vật", "WAIT_COLOR":"Chờ màu", "COMMAND_PENDING":"Chờ ACK", "WAIT_CLEAR":"Chờ vùng trống"}.get(cycle["stage"],cycle["stage"])
+                phase = {"IDLE":"Chờ vật", "WAIT_COLOR":"Chờ màu", "COMMAND_PENDING":"Đang gửi Arduino", "WAIT_CLEAR":"Chờ vùng trống"}.get(cycle["stage"],cycle["stage"])
                 self.cycle_label.setText(f"Lượt {product} · {phase} · Xung: {event.get('pulse_count',0)}")
                 if event.get("camera_test"):
                     self.cycle_label.setText("TEST CAMERA · không ghi lượt, không điều khiển")
                 self.cycle_label.setToolTip(f"{cycle['product_id'] or 'Chưa có lượt'} · {cycle['message']}")
                 for sensor, active in cycle["sensors"].items():
                     self.device_labels[f"Cảm biến {sensor} · D{6+sensor}"].setText(f"D{6+sensor}: " + ("—" if active is None else "Có vật" if active else "Trống"))
-                if cycle["state"] == "FAULT" or kind in ("starting", "cycle", "detection") or event.get("hardware_ack"):
+                if cycle["state"] == "FAULT" or kind in ("starting", "cycle", "detection") or event.get("hardware_ack") or kind == "stopped":
                     self.notice.setText(cycle["message"])
             if kind == "detection":
                 self.add_detection(event["row"])
-            self.total_count.setToolTip(f"Đã nhận diện: {sum(event['counts'].values())} · Đã phát xung: {event.get('pulse_count',0)} · Chưa có phản hồi về khay")
+            self.total_count.setToolTip(f"Đã đếm: {sum(event['counts'].values())} · Đã phát xung: {event.get('pulse_count',0)} · Chưa có phản hồi về khay")
             for index in range(self.table.rowCount()):
                 item = self.table.item(index, 4)
-                if cycle and cycle["state"] in ("FAULT", "STOPPING", "STOPPED") and item.text() == "Đang chờ xung":
+                if cycle and cycle["state"] in ("FAULT", "STOPPING", "STOPPED") and item.text() in ("Đang chờ xung", "D7 · Chờ xung", "D8 · Chờ xung"):
                     item.setText("Chưa xác nhận")
             if kind == "hardware" and event.get("hardware_ack"):
                 ack = event["hardware_ack"]
@@ -563,7 +570,7 @@ class Window(QMainWindow):
                         "started":"Đang chạy · chờ cảm biến vật thể và kết quả màu.",
                         "stopped":"Đã dừng nhận diện. Nhật ký được giữ nguyên.",
                         "reset":"Đã xóa bộ đếm, giữ nguyên nhật ký.", "exported":"Đã xuất toàn bộ nhật ký phiên hiện tại."}
-            if kind in messages and self.camera_open:
+            if kind in messages and self.camera_open and not (cycle and kind == "stopped"):
                 self.notice.setText(messages[kind])
             if kind == "camera_test":
                 self.notice.setText("TEST CAMERA: đưa từng vật vào ROI để xem màu/confidence; không ghi lượt, không gửi relay." if event["camera_test"] else "Đã dừng test camera.")
@@ -583,7 +590,15 @@ class Window(QMainWindow):
         self.table.insertRow(0)
         self.table.setRowHeight(0, 25)
         timestamp = datetime.fromisoformat(row["recorded_at"]).astimezone().strftime("%H:%M:%S")
-        values = [str(self.detection_number), timestamp, row["label"], confidence_text(row["score"]*100), "Chưa rõ" if row["label"] == "Không rõ" else "Đang chờ xung" if row.get("product_id") else "Đã nhận diện"]
+        reason_text = row.get("reason", "")
+        result_text = (
+            "Chưa rõ" if row["label"] == "Không rõ"
+            else "D7 · Chờ xung" if reason_text == "Vật tới D7."
+            else "D8 · Chờ xung" if reason_text == "Vật tới D8."
+            else "Đang chờ xung" if row.get("product_id")
+            else "Đã nhận diện"
+        )
+        values = [str(self.detection_number), timestamp, row["label"], confidence_text(row["score"]*100), result_text]
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setTextAlignment(Qt.AlignCenter if column == 0 else Qt.AlignLeft | Qt.AlignVCenter)
@@ -608,9 +623,25 @@ class Window(QMainWindow):
             self.preview.update()
             if sample.running or sample.testing:
                 result = sample.detection
-                self.detection_label.setText(f"{result.label} · {confidence_text(result.score*100)}" if result and result.label else "Không có vật trong vùng")
+                if result and result.regions:
+                    self.detection_label.setText(f"{len(result.regions)} vùng · đang kiểm tra")
+                    self.detection_label.setToolTip(f"Tọa độ (x, y, rộng, cao): {result.regions}")
+                elif result and result.bbox:
+                    x, y, w, h = result.bbox
+                    center = f"({x + w//2}, {y + h//2})"
+                    self.detection_label.setText(f"{result.label} · {confidence_text(result.score*100)} · {center}")
+                    self.detection_label.setToolTip(f"Tâm {center} · vùng ({x}, {y}, {w}, {h}) px")
+                else:
+                    self.detection_label.setText("Không có vật trong vùng")
+                    self.detection_label.setToolTip("")
             else:
-                self.detection_label.setText("Sẵn sàng nhận diện" if sample.calibrated else "Chưa lấy nền trống")
+                if not sample.calibrated:
+                    self.detection_label.setText("Chưa lấy nền trống")
+                elif sample.detection is not None and sample.detection.label is not None:
+                    self.detection_label.setText("ROI có vùng khác nền · chờ trống")
+                else:
+                    self.detection_label.setText("ROI trống")
+                self.detection_label.setToolTip("")
         if self.closing and not self.connections.busy() and not (self.configuration.scan_worker and self.configuration.scan_worker.isRunning()) and not (self.export_worker and self.export_worker.isRunning()):
             self.close()
 
@@ -727,11 +758,13 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="VAA Color Sorter")
     parser.add_argument("--debug", action="store_true", help="Ghi chi tiết và bật log OpenCV trong terminal")
+    parser.add_argument("--sort-mode", choices=SORT_MODES,
+                        help="Khóa chế độ phiên này: signals để test dây, physical khi có cơ cấu gạt")
     args = parser.parse_args()
     app = create_app()
     target = configure_logging(args.debug)
     install_exception_hooks()
     print(f"Log: {target}", flush=True)
-    window = Window()
+    window = Window(sort_mode=args.sort_mode)
     window.show()
     sys.exit(app.exec())

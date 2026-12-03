@@ -53,6 +53,17 @@ def discover_cameras():
     return sorted(found.values(),key=lambda item:item.name.casefold())
 
 
+def directshow_fallback(camera, devices):
+    if camera is None or camera.backend != cv2.CAP_MSMF:
+        return None
+    path, separator, _ = camera.path.casefold().partition("#{")
+    if not path or not separator:
+        return None
+    matches = [item for item in devices if item.backend == cv2.CAP_DSHOW
+               and item.path.casefold().partition("#{")[:2] == (path, separator)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def discover_serial_ports():
     result = []
     log.info("serial.scan.begin")

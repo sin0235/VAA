@@ -119,3 +119,108 @@ class CameraTestConnectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.manager.start_camera_test()
             submit.assert_not_called()
+
+class RoiRegressionTests(unittest.TestCase):
+    def test_close_fragments_form_one_bbox(self):
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 100})
+        background = np.zeros((240, 320, 3), np.uint8)
+        candidate = background.copy()
+        candidate[80:130, 60:90] = (0, 0, 255)
+        candidate[80:130, 94:124] = (0, 0, 255)
+        result = ColorDetector(cfg, background).detect(candidate)
+        self.assertEqual(result.label, "Đỏ")
+        self.assertEqual(result.bbox, (60, 80, 64, 50))
+        self.assertEqual(result.score, 1.0)
+
+    def test_live_ignores_a_small_neutral_shadow_but_keeps_a_second_colored_object(self):
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 100})
+        background = np.full((240, 320, 3), 55, np.uint8)
+        candidate = background.copy()
+        candidate[80:130, 60:110] = (0, 0, 255)
+        candidate[80:100, 200:220] = (15, 15, 15)
+        detector = ColorDetector(cfg, background)
+        result = detector.detect(candidate, report_multiple=True)
+        self.assertEqual((result.label, result.bbox), ("Đỏ", (60, 80, 50, 50)))
+        candidate[80:100, 200:220] = (255, 0, 0)
+        result = detector.detect(candidate, report_multiple=True)
+        self.assertEqual(result.reason, "multiple_objects")
+
+    def test_live_ambiguity_is_occupied(self):
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 100})
+        background = np.zeros((240, 320, 3), np.uint8)
+        candidate = background.copy()
+        candidate[80:130, 60:90] = (0, 0, 255)
+        candidate[80:130, 200:230] = (255, 0, 0)
+        detector = ColorDetector(cfg, background)
+        result = detector.detect(candidate, report_multiple=True)
+        self.assertEqual(result.reason, "multiple_objects")
+        self.assertIsNotNone(result.label)
+        with self.assertRaisesRegex(ValueError, "nhiều vật"):
+            detector.detect(candidate)
+
+    def test_live_ignores_uncoloured_or_adjacent_fragment_while_entering_roi(self):
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 100})
+        background = np.full((240, 320, 3), 55, np.uint8)
+        candidate = background.copy()
+        # Uncoloured main body entering ROI + small adjacent shadow fragment 1px away
+        candidate[40:140, 60:140] = (180, 180, 180)
+        candidate[141:160, 80:130] = (15, 15, 15)
+        detector = ColorDetector(cfg, background)
+        result = detector.detect(candidate, report_multiple=True)
+        self.assertNotEqual(result.reason, "multiple_objects")
+        self.assertEqual(result.label, "Không rõ")
+
+    def test_colored_circle_on_silver_body_and_shadow_matches_color(self):
+        import cv2
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 400})
+        background = np.full((240, 320, 3), (40, 120, 40), np.uint8)
+        candidate = background.copy()
+        # Large dark shadow + silver cylindrical body (~75% of foreground)
+        cv2.rectangle(candidate, (60, 40), (180, 180), (180, 180, 180), -1)
+        cv2.rectangle(candidate, (50, 150), (190, 195), (20, 20, 20), -1)
+        # Colored circular top face (~25% of foreground)
+        cv2.circle(candidate, (120, 95), 28, (0, 0, 255), -1)
+        result = ColorDetector(cfg, background).detect(candidate, report_multiple=True)
+        self.assertEqual(result.label, "Đỏ")
+        self.assertGreaterEqual(result.score, 0.9)
+
+    def test_lab_classifier_recovers_dim_or_slightly_shifted_circle_but_rejects_purple(self):
+        import cv2
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 400})
+        background = np.full((240, 320, 3), (40, 120, 40), np.uint8)
+        detector = ColorDetector(cfg, background)
+        # Dim yellow circle (V=65 < HSV V_min=80 so pure HSV misses, CIELAB recovers)
+        dim_yellow = background.copy()
+        bgr_dim_yellow = tuple(int(x) for x in cv2.cvtColor(np.uint8([[[28, 200, 65]]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.circle(dim_yellow, (120, 100), 30, bgr_dim_yellow, -1)
+        res_y = detector.detect(dim_yellow, report_multiple=True)
+        self.assertEqual(res_y.label, "Vàng")
+        self.assertEqual(res_y.reason, "matched_lab")
+        # Vivid purple circle must still be rejected as Không rõ
+        purple = background.copy()
+        cv2.circle(purple, (120, 100), 30, (255, 0, 255), -1)
+        res_p = detector.detect(purple, report_multiple=True)
+        self.assertEqual(res_p.label, "Không rõ")
+
+    def test_direct_color_ignores_lighting_shift_and_edge_shadow_without_recalibration(self):
+        import cv2
+        from vaa.vision.detector import ColorDetector
+        cfg = validate_config({"x": 0, "y": 0, "width": 100, "height": 100, "area": 400})
+        old_bg = np.full((240, 320, 3), (30, 100, 30), np.uint8)
+        detector = ColorDetector(cfg, old_bg)
+        # Lighting shifts drastically across the whole green belt + large dark shadow at bottom edge
+        shifted_empty = np.full((240, 320, 3), (55, 165, 55), np.uint8)
+        cv2.rectangle(shifted_empty, (60, 180), (260, 235), (10, 10, 10), -1)
+        self.assertIsNone(detector.detect(shifted_empty, report_multiple=True, direct_color=True).label)
+        # Now place a red circle on that shifted belt with shadow
+        with_red = shifted_empty.copy()
+        cv2.circle(with_red, (150, 90), 28, (0, 0, 255), -1)
+        res = detector.detect(with_red, report_multiple=True, direct_color=True)
+        self.assertEqual(res.label, "Đỏ")
+        self.assertNotEqual(res.reason, "multiple_objects")

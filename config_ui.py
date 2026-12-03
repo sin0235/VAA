@@ -6,7 +6,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QFrame, QSpinBox, QComboBox, QLabel, QPushButton, QFileDialog)
 
-from vaa.config import DEFAULTS, load_config, save_config, validate_config
+from vaa.config import DEFAULTS, SORT_MODES, load_config, save_config, validate_config
 from vaa.devices.workers import DiscoveryWorker
 from vaa.diagnostics import log_path
 
@@ -36,8 +36,9 @@ class Configuration(QWidget):
     connect_requested = Signal(dict)
     disconnect_requested = Signal()
 
-    def __init__(self):
+    def __init__(self, *, sort_mode=None):
         super().__init__()
+        self.locked_sort_mode = sort_mode
         self.fields = {}
         self.values = validate_config({})
         self.cameras = []
@@ -66,7 +67,17 @@ class Configuration(QWidget):
         port.addItem("Chưa chọn cổng USB", "")
         self.fields["port"] = port
         self.add_field(form, "Vi điều khiển · Arduino Uno R3", port, 1, 0)
-        self.combo(form, "Baud rate", "baud", ["9600"], 1, 1)
+        self.combo(form, "Baud rate", "baud", ["115200"], 1, 1)
+        self.spin(form, "Độ trễ đẩy (ms)", "push_delay_ms", 0, 3000, 2, 0)
+        self.spin(form, "Thời gian đẩy (ms)", "push_duration_ms", 50, 2000, 2, 1)
+        mode = QComboBox()
+        for value, title in SORT_MODES.items():
+            mode.addItem(title, value)
+        if sort_mode is not None:
+            mode.setEnabled(False)
+            mode.setToolTip("Đã khóa bằng --sort-mode khi mở VAA.")
+        self.fields["sort_mode"] = mode
+        self.add_field(form, "Chế độ phân loại", mode, 3, 0)
         device_actions = QHBoxLayout()
         device_actions.setSpacing(8)
         self.refresh = QPushButton("Làm mới")
@@ -79,7 +90,7 @@ class Configuration(QWidget):
         disconnect = QPushButton("Ngắt kết nối")
         disconnect.clicked.connect(self.disconnect_requested.emit)
         device_actions.addWidget(disconnect)
-        form.addLayout(device_actions, 4, 0, 1, 2, Qt.AlignBottom)
+        form.addLayout(device_actions, 6, 0, 1, 2, Qt.AlignBottom)
         grid.addWidget(source, 0, 0)
         roi, form = settings_card("Vùng nhận diện")
         form.setAlignment(Qt.AlignTop)
@@ -185,6 +196,8 @@ class Configuration(QWidget):
 
     def set_values(self, values):
         values = validate_config(values)
+        if self.locked_sort_mode is not None:
+            values["sort_mode"] = self.locked_sort_mode
         for key, field in self.fields.items():
             if key == "camera":
                 index = field.findData(values["camera_identity"])
@@ -198,6 +211,8 @@ class Configuration(QWidget):
                     field.addItem(f"{values[key]} · chưa tìm thấy", values[key])
                     index = field.count() - 1
                 field.setCurrentIndex(max(0, index))
+            elif key == "sort_mode":
+                field.setCurrentIndex(field.findData(values[key]))
             elif isinstance(field, QSpinBox):
                 field.setValue(values[key])
             else:
@@ -214,7 +229,8 @@ class Configuration(QWidget):
     def read_values(self):
         values = self.values.copy()
         values.update({key: field.value() if isinstance(field, QSpinBox) else field.currentText().strip()
-                       for key, field in self.fields.items() if key not in ("camera", "port")})
+                       for key, field in self.fields.items() if key not in ("camera", "port", "sort_mode")})
+        values["sort_mode"] = self.locked_sort_mode or self.fields["sort_mode"].currentData()
         identity = self.fields["camera"].currentData() or ""
         values["camera_identity"] = identity
         selected = next((item for item in self.cameras if item.identity == identity), None)

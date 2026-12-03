@@ -26,7 +26,7 @@ class FirmwareTests(unittest.TestCase):
             subprocess.run(["g++","-std=c++11","-I",str(root),str(root/"check.cpp"),"-o",target],check=True,capture_output=True)
             master, slave = os.openpty()
             process = subprocess.Popen([target,"bridge"],stdin=master,stdout=master,stderr=subprocess.PIPE)
-            worker = SerialWorker(os.ttyname(slave), "9600")
+            worker = SerialWorker(os.ttyname(slave), "115200", auto_program=False, sort_mode="signals")
             states, events = [], []
             worker.status.connect(lambda state,text: states.append((state,text)))
             worker.event.connect(events.append)
@@ -39,7 +39,7 @@ class FirmwareTests(unittest.TestCase):
                     worker.lease = time.monotonic()+1.5
                     if any(state=="error" for state,_ in states):
                         self.fail(str(states))
-                    if phase==0 and worker.ready:
+                    if phase==0 and worker.ready and any(e.get("kind") == "snapshot" for e in events):
                         worker.submit("START"); phase=1
                     if phase==1 and any(e.get("kind")=="ack" and e.get("action")=="START" for e in events):
                         worker.submit("BLUE",42); phase=2
@@ -49,7 +49,7 @@ class FirmwareTests(unittest.TestCase):
                         break
                     time.sleep(.005)
                 self.assertTrue(any(e.get("kind")=="ack" and e.get("action")=="BLUE" and e.get("token")==42 for e in events),str(events))
-                self.assertTrue(any(e.get("kind")=="sensor" and e.get("sensor")==1 and e.get("active") for e in events),str(events))
+                self.assertTrue(any(state == "ready" and "Chỉ xuất tín hiệu" in text for state, text in states), str(states))
                 self.assertTrue(any(e.get("kind")=="ack" and e.get("action")=="STOP" for e in events),str(events))
             finally:
                 worker.requestInterruption()

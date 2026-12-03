@@ -97,6 +97,27 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status[0][0], "open")
         self.assertIn("8 × 4", status[0][1])
 
+    def test_camera_open_uses_paired_directshow_after_msmf_failure(self):
+        msmf = CameraDevice("1400:web", "USB Camera", 4, cv2.CAP_MSMF, "web")
+        dshow = CameraDevice("700:web", "USB Camera", 1, cv2.CAP_DSHOW, "web")
+        worker = CameraWorker(msmf, validate_config({}), ":memory:", fallback=dshow)
+        failed, good = Mock(), Mock()
+        failed.isOpened.return_value = False
+        good.isOpened.return_value = True
+        good.read.return_value = (True, np.zeros((4, 8, 3), np.uint8))
+        status = []
+        worker.status.connect(lambda state, message: status.append((state, message)))
+        with patch("vaa.devices.workers.cv2.VideoCapture", side_effect=[failed, good]) as opened, \
+             patch.object(worker, "isInterruptionRequested", side_effect=[False, True]), \
+             patch.object(worker, "msleep"):
+            worker.run()
+        self.assertEqual([item.args for item in opened.call_args_list],
+                         [(4, cv2.CAP_MSMF), (1, cv2.CAP_DSHOW)])
+        failed.release.assert_called_once()
+        good.release.assert_called_once()
+        self.assertEqual(status[0][0], "open")
+        self.assertIn("DirectShow", status[0][1])
+
     def test_camera_disconnect_reports_failure_releases_resource(self):
         worker = CameraWorker(CAMERA, validate_config({"resolution":"640 × 480"}), ":memory:")
         capture = Mock()
@@ -110,8 +131,49 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status, ["error"])
         capture.release.assert_called_once()
 
+    def test_unverified_firmware_does_not_program_in_observation_mode(self):
+        worker = SerialWorker("COM9", "115200", auto_program=False)
+        states = []
+        worker.status.connect(lambda state, message: states.append((state, message)))
+        handshake = Mock(verified=False)
+        handshake.timed_out.return_value = True
+        with patch("vaa.devices.workers.FirmwareHandshake", return_value=handshake), \
+             patch("vaa.devices.workers.serial.Serial") as connection, \
+             patch("vaa.devices.workers.ArduinoProgrammer") as programmer:
+            worker.run()
+        programmer.assert_not_called()
+        connection.return_value.close.assert_called_once()
+        self.assertEqual(states[-1][0], "error")
+
+    def test_serial_confirms_mode_before_ready(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                worker = SerialWorker("COM9", "115200", auto_program=False, sort_mode="signals")
+                states = []
+                worker.status.connect(lambda state, message: states.append((state, message)))
+                nonce = "0123456789abcdef"
+                serial_port = Mock()
+                serial_port.write.side_effect = len
+                serial_port.read.return_value = (
+                    b"VAA_MODE_OK 0123456789abcdef SIGNALS\n" if confirmed else
+                    b"VAA_MODE_OK 0123456789abcdef PHYSICAL\n"
+                )
+                handshake = Mock(verified=True)
+                handshake.timed_out.return_value = True
+                ticks = iter(range(100))
+                with patch("vaa.devices.workers.secrets.token_hex", return_value=nonce), \
+                     patch("vaa.devices.workers.FirmwareHandshake", return_value=handshake), \
+                     patch("vaa.devices.workers.serial.Serial", return_value=serial_port), \
+                     patch("vaa.devices.workers.time.monotonic", side_effect=lambda: next(ticks) / 4), \
+                     patch.object(worker, "isInterruptionRequested", side_effect=lambda: worker.ready):
+                    worker.run()
+                serial_port.write.assert_any_call(b"VAA_MODE 0123456789abcdef SIGNALS\n")
+                self.assertEqual(any(state == "ready" for state, _ in states), confirmed)
+                if not confirmed:
+                    self.assertIn("chưa xác nhận chế độ", states[-1][1])
+
     def test_serial_busy_reports_error(self):
-        worker = SerialWorker("COM9", "9600")
+        worker = SerialWorker("COM9", "115200")
         status = []
         worker.status.connect(lambda state, text: status.append((state,text)))
         with patch("vaa.devices.workers.serial.Serial", side_effect=OSError("busy")):
@@ -120,7 +182,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("busy", status[0][1])
 
     def test_serial_requires_firmware_before_commands(self):
-        worker = SerialWorker("COM9", "9600")
+        worker = SerialWorker("COM9", "115200")
         with self.assertRaises(ValueError):
             worker.submit("START")
         worker.ready = True
@@ -130,7 +192,7 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(worker.stop_requested.is_set())
 
     def test_serial_rejects_wrong_baud(self):
-        worker = SerialWorker("COM9", "115200")
+        worker = SerialWorker("COM9", "9600")
         states = []
         worker.status.connect(lambda state,text: states.append(state))
         with patch("vaa.devices.workers.serial.Serial") as connection:
@@ -159,6 +221,16 @@ class ConnectionsTests(unittest.TestCase):
                 self.manager.configure(validate_config({"port": "COM3"}), [], [])
             camera.assert_not_called()
             serial.assert_not_called()
+
+    def test_fallback_matches_physical_path_and_not_index_or_name(self):
+        prefix = r"\\?\usb#vid_aaaa&pid_1111&mi_00#instance-1"
+        other_path = prefix.replace("instance-1", "instance-2")
+        msmf = CameraDevice("1400:first", "Web Camera", 4, cv2.CAP_MSMF, prefix + "#{aaa}\\global")
+        dshow = CameraDevice("700:first", "Web Camera", 1, cv2.CAP_DSHOW, prefix + "#{bbb}\\global")
+        other = CameraDevice("700:other", "Web Camera", 4, cv2.CAP_DSHOW, other_path + "#{bbb}\\global")
+        with patch("vaa.devices.workers.CameraWorker") as camera:
+            self.manager.configure({"camera_identity": msmf.identity}, [other, msmf, dshow], [])
+            self.assertEqual(camera.call_args.kwargs["fallback"], dshow)
 
     def test_same_device_not_reopened_and_no_implicit_retry(self):
         fake = Mock()
@@ -226,6 +298,27 @@ class RoutingTests(unittest.TestCase):
         with patch.object(self.manager,"actuate") as actuate:
             self.manager.route_events(events)
         actuate.assert_called_once_with("STOP","stop")
+
+    def test_operator_stop_shares_a_token_with_camera_and_serial(self):
+        camera, serial = Mock(), Mock()
+        camera.isRunning.return_value = serial.isRunning.return_value = True
+        camera.isInterruptionRequested.return_value = serial.isInterruptionRequested.return_value = False
+        serial.ready = True
+        self.manager.workers = {"camera": camera, "serial": serial}
+        self.manager.system_requested = True
+        self.manager.stop_system()
+        action, token = camera.submit.call_args.args
+        self.assertEqual(action, "stop")
+        self.assertTrue(token)
+        serial.submit.assert_called_once_with("STOP", token)
+        self.assertFalse(self.manager.system_requested)
+
+    def test_disconnect_after_ack_does_not_request_another_stop(self):
+        with patch.object(self.manager, "stop_system") as stop:
+            self.manager.disconnect(already_stopped=True)
+            stop.assert_not_called()
+            self.manager.disconnect()
+            stop.assert_called_once_with()
 
     def test_stop_drops_late_start_command(self):
         self.manager.system_requested=False
