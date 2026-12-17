@@ -265,6 +265,7 @@ class SerialWorker(QThread):
         connection = None
         nonce = secrets.token_hex(8)
         command_id = 0
+        transport_failed = False
         try:
             if int(self.baud) != 115200:
                 raise ValueError("Firmware hệ thống dùng 115200 baud; chọn lại 115200.")
@@ -387,18 +388,31 @@ class SerialWorker(QThread):
                 if pending and time.monotonic() > pending[3]:
                     raise OSError("Arduino không ACK lệnh; không tự gửi lặp xung relay.")
         except Exception as error:
+            self.ready = False
             log.exception("serial.worker.failed port=%s", self.port)
-            self.status.emit("error", str(error))
+            message = f"{self.port}: {error}"
+            transport_failed = isinstance(error, (serial.SerialException, PermissionError))
+            if transport_failed:
+                problem = "mất liên lạc với Arduino" if connection is not None else "không mở được cổng Arduino"
+                message = (f"{self.port}: {problem}. Trong Cấu hình, bấm Làm mới, chọn lại cổng rồi Kết nối. "
+                           "Chi tiết trong app.log.")
+            self.status.emit("error", message)
         finally:
             self.ready = False
-            if connection is not None and connection.is_open:
+            if connection is not None:
                 try:
-                    self.write(connection, command_packet(nonce, command_id+1, "STOP"))
-                    connection.flush()
-                    self.msleep(180)
+                    if connection.is_open:
+                        self.write(connection, command_packet(nonce, command_id+1, "STOP"))
+                        if not transport_failed:
+                            connection.flush()
+                        self.msleep(180)
                 except Exception:
                     log.exception("serial.stop_on_close.failed")
-                connection.close()
+                finally:
+                    try:
+                        connection.close()
+                    except OSError:
+                        log.exception("serial.close.failed port=%s", self.port)
 
     @staticmethod
     def write(connection, packet):
@@ -445,6 +459,10 @@ class DeviceConnections(QObject):
         fallback = directshow_fallback(selected, cameras)
         self.desired = {"camera": (selected, json.dumps(camera_values, sort_keys=True), fallback) if selected else None,
                         "serial": (values["port"], values["baud"], values["sort_mode"]) if values["port"] else None}
+        serial_worker = self.workers["serial"]
+        if serial_worker is not None and ("serial", self.keys["serial"]) in self.failed:
+            # Kết nối lại sau khi luồng lỗi đóng xong cổng cũ.
+            serial_worker.requestInterruption()
         self.failed.clear()
         self.reconcile()
 
@@ -489,7 +507,11 @@ class DeviceConnections(QObject):
 
     def report(self, kind, worker, state, text):
         if self.workers[kind] is worker and self.keys[kind] == self.desired[kind]:
+            if kind == "serial" and state == "ready" and not worker.ready:
+                return
             if state == "error":
+                if kind == "serial":
+                    self.failed.add((kind, self.keys[kind]))
                 self.stop_system(text)
             if kind == "camera" and state != "open":
                 self.camera_test_requested = False
@@ -585,7 +607,11 @@ class DeviceConnections(QObject):
             except ValueError:
                 camera.requestInterruption()
         if serial_ready:
-            worker.submit("STOP", stop_token)
+            try:
+                worker.submit("STOP", stop_token)
+            except ValueError:
+                if worker.ready:
+                    raise
 
     def take_frame(self):
         worker = self.workers["camera"]

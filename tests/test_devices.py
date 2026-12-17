@@ -1,9 +1,10 @@
 """Kiểm tra phát hiện và lifecycle bằng mock, không mở phần cứng thật."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 import cv2
 import numpy as np
+from serial import SerialException
 from PySide6.QtCore import QCoreApplication
 from vaa.config import validate_config
 from vaa.devices.discovery import CameraDevice, SerialDevice, discover_cameras, discover_serial_ports
@@ -181,6 +182,44 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status[0][0], "error")
         self.assertIn("busy", status[0][1])
 
+    def test_windows_com_io_error_revokes_ready_and_closes_port(self):
+        nonce = "0123456789abcdef"
+        failure = SerialException("ClearCommError failed (PermissionError(13, 'The device does not recognize the command.', None, 22))")
+        for operation in ("in_waiting", "read", "write"):
+            with self.subTest(operation=operation):
+                worker = SerialWorker("COM9", "115200", auto_program=False)
+                states = []
+                worker.status.connect(lambda state, message: states.append((state, message, worker.ready)))
+                connection = Mock(is_open=True, in_waiting=1)
+                connection.read.side_effect = [
+                    f"VAA_MODE_OK {nonce} PHYSICAL\n".encode(), failure,
+                ]
+                connection.write.side_effect = len
+                if operation == "in_waiting":
+                    type(connection).in_waiting = PropertyMock(side_effect=failure)
+                if operation == "write":
+                    connection.write.side_effect = [len(f"VAA_MODE {nonce} PHYSICAL\n"), failure, failure]
+                handshake = Mock(verified=True)
+                handshake.timed_out.return_value = True
+                with patch("vaa.devices.workers.secrets.token_hex", return_value=nonce), \
+                     patch("vaa.devices.workers.FirmwareHandshake", return_value=handshake), \
+                     patch("vaa.devices.workers.serial.Serial", return_value=connection) as open_port, \
+                     patch.object(worker, "msleep"), self.assertLogs("vaa.devices.workers", level="ERROR") as log:
+                    worker.run()
+                self.assertIn("ready", [state for state, _, _ in states])
+                state, message, ready = states[-1]
+                self.assertEqual(state, "error")
+                self.assertFalse(ready)
+                self.assertIn("COM9: mất liên lạc", message)
+                self.assertIn("ClearCommError failed", "\n".join(log.output))
+                self.assertNotIn("ClearCommError", message)
+                open_port.assert_called_once()
+                self.assertTrue(connection.write.call_args.args[0].endswith(b" STOP\n"))
+                connection.flush.assert_not_called()
+                connection.close.assert_called_once()
+                with self.assertRaises(ValueError):
+                    worker.submit("START")
+
     def test_serial_requires_firmware_before_commands(self):
         worker = SerialWorker("COM9", "115200")
         with self.assertRaises(ValueError):
@@ -325,6 +364,24 @@ class RoutingTests(unittest.TestCase):
         with patch.object(self.manager,"actuate") as actuate:
             self.manager.route_events([{"kind":"starting","commands":[{"action":"START","token":"old"}]}])
         actuate.assert_not_called()
+
+    def test_manual_com_reconnect_waits_for_failed_worker_to_close(self):
+        values = validate_config({"port": PORT.port})
+        previous, following = Mock(), Mock()
+        previous.ready = False
+        previous.isRunning.return_value = True
+        previous.isInterruptionRequested.side_effect = lambda: previous.requestInterruption.called
+        with patch("vaa.devices.workers.SerialWorker", side_effect=[previous, following]) as constructor:
+            self.manager.configure(values, [], [PORT])
+            self.manager.system_requested = True
+            self.manager.report("serial", previous, "error", "COM3: mất liên lạc")
+            self.assertFalse(self.manager.system_requested)
+            self.manager.configure(values, [], [PORT])
+            self.assertEqual(constructor.call_count, 1)
+            previous.isRunning.return_value = False
+            self.manager.reconcile()
+            self.assertIs(self.manager.workers["serial"], following)
+            following.submit.assert_not_called()
 
 
 if __name__ == "__main__":
