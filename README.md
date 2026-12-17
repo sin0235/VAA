@@ -10,8 +10,7 @@ uv sync --locked
 uv run python main.py
 ```
 
-Môi trường đã kiểm tra: Python 3.14.6/Linux. Màn hình chính một trang không cuộn,
-cấu hình là cửa sổ riêng. Chưa đóng gói hoặc xác nhận runtime Windows.
+Mở **Cấu hình hệ thống** để chọn thiết bị và chế độ phân loại.
 
 ## Test riêng camera, không cần Arduino
 
@@ -40,15 +39,15 @@ uv run main.py --sort-mode physical
 Cờ khóa lựa chọn chế độ cho đến khi thoát app. Với `uv run main.py`, chọn chế độ
 trong Cấu hình hệ thống.
 
+Khi mở app, hệ thống ở trạng thái **Chưa chạy**. App giữ RUN tắt cho tới khi bạn nhấn **START**.
+
 1. Mở Cấu hình hệ thống, chọn camera và cổng USB rồi nhấn **Kết nối**.
 2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
 3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
-4. Chờ firmware 4.3.1 và D7/D8 cùng ROI trống, rồi nhấn START. Arduino giữ RUN trên D5. Camera chốt màu trước D7.
-5. STOP tắt D5 và hủy lệnh màu. Chờ Arduino xác nhận STOP. Nhật ký được giữ khi dừng hoặc xóa bộ đếm.
+4. Chờ Arduino xác nhận firmware và ROI, D7, D8 đều trống. Nhấn **START** để bật RUN trên D5 và bắt đầu phân loại. Camera chốt màu trước D7.
+5. Nhấn **STOP** để tắt RUN và hủy lệnh màu. Chờ Arduino xác nhận STOP. Nhật ký được giữ khi dừng hoặc xóa bộ đếm.
 
-Chưa kết nối camera: khung ảnh trống với trạng thái chưa kết nối, tất cả bộ đếm
-bằng 0 và nhật ký rỗng. Không có ảnh mẫu, dữ liệu demo, confidence dựng sẵn hoặc
-nhánh giả lập trong luồng ứng dụng. Không tự mở camera trước khi người dùng chọn.
+Khi mở app, khung camera, bộ đếm và nhật ký bắt đầu trống. Camera mở khi người dùng nhấn **Kết nối**.
 
 Camera → Windows chốt màu và gửi lệnh → Uno ACK xếp hàng → cảm biến xác nhận vật tới trạm → Uno báo hoàn tất xung.
 Preview giữ một frame mới nhất nhưng nhận diện xử lý các frame đọc được trước
@@ -85,9 +84,7 @@ sau khi hoàn tất xung. Cần quan sát cơ cấu thật để xác nhận v�
 
 ## Debug qua CLI
 
-Dùng `vaa-cli.cmd` trong `C:\Users\VIP\Projects\VAA`. Launcher nạp source từ
-chính thư mục chứa nó. Bản `D:\VAA` vẫn có firmware 2.1.0 và có thể nạp lại bản cũ
-nếu được mở. Để liệt kê camera và backend:
+Trên Windows, chạy lệnh sau trong thư mục dự án để liệt kê camera và backend.
 
 ```powershell
 .\vaa-cli.cmd
@@ -100,9 +97,8 @@ Giữ ROI trống trong lúc lấy nền. Ví dụ dùng webcam index 1 với Di
 ```
 
 Thêm `--port COM9 --no-start` để đối chiếu camera với D7/D8 khi băng dừng.
-Chế độ này không nạp lại firmware hoặc gửi START. Thêm riêng `--port COM9`
-để thử cả chu kỳ Arduino. Lượt thử sẽ gửi START khi ROI và
-D7/D8 trống ổn định, sau đó gửi STOP khi kết thúc. Đóng ứng dụng đang dùng camera hoặc
+Dùng `--port COM9` để thử cả chu kỳ Arduino. CLI gửi START khi ROI và D7/D8 trống ổn định,
+rồi gửi STOP khi kết thúc. Đóng ứng dụng đang dùng camera hoặc
 cổng serial trước khi chạy. CLI xuất JSON từng dòng với lý do nhận diện, tọa độ
 `(x, y, rộng, cao)`, các vùng trước khi lọc, thời gian xử lý, cạnh cảm biến,
 ACK xếp hàng, vật đến trạm và xung Uno đã hoàn tất.
@@ -128,10 +124,7 @@ uv run python -m vaa.replay data/raw/video.avi \
 uv run python -m unittest discover -s tests -v
 ```
 
-Video kiểm thử là dữ liệu tổng hợp. Các unit test thiết bị có mock để kiểm tra lỗi
-cổng/driver có kiểm soát; mock chỉ nằm trong tests, không phải chế độ sử dụng app.
-Kiểm tra tổng hợp không phải benchmark độ chính xác hay tốc độ của mô hình băng
-tải thực tế.
+Các bài tích hợp firmware dùng `g++` và PTY POSIX. Các bài kiểm tra phần mềm dùng video tổng hợp và cổng mô phỏng.
 
 ## Cấu trúc dự án
 

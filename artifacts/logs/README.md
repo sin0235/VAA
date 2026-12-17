@@ -1,3 +1,3 @@
 # artifacts/logs
 
-Nhật ký chạy thực tế trong tương lai. Không dùng các hàng minh họa trên UI làm kết quả thử nghiệm.
+Thư mục đầu ra SQLite và CSV cho ví dụ replay trong README của dự án.

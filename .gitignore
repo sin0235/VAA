@@ -5,9 +5,7 @@ __pycache__/
 data/raw/*
 !data/raw/README.md
 models/*
-!models/README.md
 artifacts/evaluation/*
-!artifacts/evaluation/README.md
 artifacts/logs/*
 !artifacts/logs/README.md
 

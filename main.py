@@ -153,7 +153,7 @@ class Window(QMainWindow):
         header.addLayout(heading, 1)
         self.clock = label("", "brand")
         header.addWidget(self.clock)
-        self.status = label("Chưa kết nối", "badge")
+        self.status = label("Chưa chạy", "badge")
         header.addWidget(self.status)
         outer.addWidget(header_frame)
         self.notice = label("Chưa kết nối camera. Chọn thiết bị trong Cấu hình hệ thống.", "notice", True)
