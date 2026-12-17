@@ -244,7 +244,7 @@ class Window(QMainWindow):
         devices.setMinimumHeight(122)
         c.setSpacing(6)
         self.device_labels = {}
-        for text in ("Camera", "Arduino Uno R3", "RUN · D5", "Cảm biến 1 · D7", "Cảm biến 2 · D8"):
+        for text in ("Camera", "Arduino Uno R3", "Vận hành · Arduino", "Cảm biến 1 · D7", "Cảm biến 2 · D8"):
             row = QHBoxLayout()
             row.addWidget(label("○  " + text))
             row.addStretch()
@@ -420,7 +420,7 @@ class Window(QMainWindow):
 
     def hardware_event(self, event):
         if event["kind"] == "ack" and event["action"] in ("START", "STOP"):
-            self.device_labels["RUN · D5"].setText("Đang chạy" if event["action"] == "START" else "Đã dừng")
+            self.device_labels["Vận hành · Arduino"].setText("Đang chạy" if event["action"] == "START" else "Đã dừng")
         if event["kind"] in ("sensor", "snapshot"):
             target = self.device_labels[f"Cảm biến {event['sensor']} · D{6 + event['sensor']}"]
             target.setText(f"D{6+event['sensor']}: " + ("Có vật" if event["active"] else "Trống"))
@@ -515,7 +515,7 @@ class Window(QMainWindow):
             self.usb_state.setToolTip(text)
         if kind == "serial":
             self.serial_ready = state == "ready"
-            self.device_labels["RUN · D5"].setText("Đã dừng" if self.serial_ready else "—")
+            self.device_labels["Vận hành · Arduino"].setText("Đã dừng" if self.serial_ready else "—")
         if kind == "serial" and state != "ready":
             self.cycle_ready = False
             for sensor in (1, 2):

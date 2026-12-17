@@ -107,7 +107,7 @@ class ProductCycle:
         self._clear_queues()
         self.counted_event_id = None
         self.state, self.stage = "STARTING", "IDLE"
-        self.message = "Đang chờ Arduino xác nhận bật RUN trên D5."
+        self.message = "Đang chờ Arduino xác nhận lệnh START."
         self.command("START")
 
     def stop(self, reason="Người vận hành nhấn Stop.", fault=False, *, dispatched_token=None):
@@ -245,7 +245,7 @@ class ProductCycle:
             self._clear_queues()
             if self.state != "FAULT":
                 self.state = "STOPPED"
-                self.message = "Arduino đã tắt RUN trên D5."
+                self.message = "Arduino đã phát xong xung STOP trên D6."
             self.empty_frames = 0
         elif self.state == "RUNNING" and product_id == self.product_id:
             if item is not None:

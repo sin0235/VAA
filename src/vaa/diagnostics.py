@@ -283,7 +283,7 @@ def pulse_relay(port, color):
                 sent = True
             time.sleep(.01)
         if confirmed:
-            print(f"Arduino ACK {pin}: đã hoàn tất xung test. D5 giữ ở STOP.", flush=True)
+            print(f"Arduino ACK {pin}: đã hoàn tất xung test. D5 không phát xung START.", flush=True)
             return 0
         if not errors:
             print(f"Không có ACK cho xung test {pin}.", flush=True)
@@ -302,7 +302,7 @@ def main():
     parser.add_argument("--resolution", choices=("640x480", "1280x720", "1920x1080"), help="Độ phân giải chỉ dùng trong lượt thử CLI")
     parser.add_argument("--port", help="Kết nối cổng Arduino và chạy kiểm tra chu kỳ thật nếu vùng trống")
     parser.add_argument("--signals-only", action="store_true", help="Theo dõi vật đỏ qua D8 khi chưa có xi lanh gạt")
-    parser.add_argument("--no-start", action="store_true", help="Đọc camera và D7/D8, giữ RUN tắt")
+    parser.add_argument("--no-start", action="store_true", help="Đọc camera và D7/D8, không gửi lệnh START")
     parser.add_argument("--pulse-relay", choices=("red", "blue", "yellow"),
                         help="Kích một xung relay thật khi băng dừng và D7/D8 đều trống")
     args = parser.parse_args()

@@ -6,7 +6,7 @@ from vaa.devices.handshake import FirmwareHandshake, parse_sensor, parse_station
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.handshake = FirmwareHandshake("0123456789abcdef",0)
-        self.reply = b"VAA_READY 4.3.1 0123456789abcdef DIRECT_5_S2\n"
+        self.reply = b"VAA_READY 4.3.2 0123456789abcdef DIRECT_5_S2\n"
 
     def test_request_retry_and_timeout_bounded(self):
         self.assertEqual(self.handshake.request(0),b"VAA_HELLO 0123456789abcdef\n")
@@ -22,7 +22,7 @@ class HandshakeTests(unittest.TestCase):
         self.assertFalse(self.handshake.timed_out(10))
 
     def test_wrong_version_nonce_and_capability_not_verified(self):
-        for reply in (self.reply.replace(b"VAA_READY 4.3.1",b"VAA_READY 2.1.0"),
+        for reply in (self.reply.replace(b"VAA_READY 4.3.2",b"VAA_READY 4.3.1"),
                       self.reply.replace(b"0123456789abcdef",b"1123456789abcdef"),
                       self.reply.replace(b"DIRECT_5_S2",b"CONTROL_5_S2"),b"READY\n"):
             self.assertFalse(self.handshake.feed(reply))

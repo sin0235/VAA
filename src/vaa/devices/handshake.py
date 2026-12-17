@@ -3,7 +3,7 @@ import re
 
 from vaa.config import SORT_MODES
 
-FIRMWARE_VERSION = "4.3.1"
+FIRMWARE_VERSION = "4.3.2"
 ACTIONS = ("START", "STOP", "RED", "BLUE", "YELLOW", "TEST_R", "TEST_B", "TEST_Y")
 
 

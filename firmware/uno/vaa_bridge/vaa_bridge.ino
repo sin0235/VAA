@@ -1,18 +1,19 @@
 // Uno R3: 2 trạm độc lập không cần PLC. Active LOW, 115200 baud.
 // Camera (đầu băng) -> D7 (Trạm 1: đẩy Đỏ bằng D2) -> D8 (Trạm 2: đẩy Xanh bằng D3) -> Vàng đi thẳng (báo D4).
-// D5 giữ RUN băng tải, D6 báo STOP.
+// D5 phát xung START, D6 phát xung STOP.
 #include <Arduino.h>
 #include <string.h>
 #include <stdlib.h>
 
-const char VERSION[] = "4.3.1";
+const char VERSION[] = "4.3.2";
 bool signalsOnly = false;
-const uint8_t RED_PIN = 2, BLUE_PIN = 3, YELLOW_PIN = 4, RUN_PIN = 5, STOP_PIN = 6;
-const uint8_t PINS[] = {RED_PIN, BLUE_PIN, YELLOW_PIN, RUN_PIN, STOP_PIN};
+const uint8_t RED_PIN = 2, BLUE_PIN = 3, YELLOW_PIN = 4, START_PIN = 5, STOP_PIN = 6;
+const uint8_t PINS[] = {RED_PIN, BLUE_PIN, YELLOW_PIN, START_PIN, STOP_PIN};
 const uint8_t RELAY_ON = LOW, RELAY_OFF = HIGH;
 
 unsigned long sortPulseMs = 350;              // Thời gian kích xi lanh đẩy (D2 Đỏ, D3 Xanh), chỉnh qua VAA_CFG
 const unsigned long INDICATOR_PULSE_MS = 150; // Thời gian nháy báo Vàng (D4) và STOP (D6)
+const unsigned long START_PULSE_MS = 150;
 unsigned long pushDelayMs = 0;                // Độ trễ sau cảm biến (ms), chỉnh qua VAA_CFG
 const unsigned long WATCHDOG_MS = 4000;
 const unsigned long QUEUE_EXPIRE_MS = 15000;  // Dừng nếu vật quá 15s chưa tới cảm biến
@@ -54,7 +55,7 @@ bool qExpired(const Queue& q, unsigned long now) {
   return q.count && now - q.items[q.head].stamped >= QUEUE_EXPIRE_MS;
 }
 
-// Quản lý xung độc lập cho từng chân (chỉ số: 0=D2, 1=D3, 2=D4, 4=D6)
+// Quản lý xung độc lập cho từng chân theo thứ tự PINS.
 bool pinActive[5] = {false, false, false, false, false};
 unsigned long pinStartAt[5] = {0, 0, 0, 0, 0};
 unsigned long pinEndAt[5] = {0, 0, 0, 0, 0};
@@ -106,7 +107,7 @@ void ready() {
 
 void triggerPin(uint8_t pin, unsigned long durationMs, unsigned long delayMs, unsigned long now) {
   int idx = pinToIdx(pin);
-  if (idx < 0 || idx == 3) return; // Không dùng cho RUN_PIN
+  if (idx < 0) return;
   pinActive[idx] = true;
   pinStartAt[idx] = now + delayMs;
   pinEndAt[idx] = now + delayMs + durationMs;
@@ -315,7 +316,7 @@ void handle(char* line) {
     qClear(q1);
     qClear(q2);
     running = true;
-    digitalWrite(RUN_PIN, RELAY_ON);
+    triggerPin(START_PIN, START_PULSE_MS, 0, now);
     reply("VAA_ACK", id, action);
     return;
   }

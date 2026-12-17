@@ -29,11 +29,12 @@ int main(int argc, char**){
 
  for(int &v:levels)v=HIGH;
  setup();
- assert(levels[6]==RELAY_ON && levels[2]==RELAY_OFF && levels[3]==RELAY_OFF && levels[4]==RELAY_OFF && levels[5]==RELAY_OFF);
+ assert(!running && levels[6]==RELAY_ON && levels[2]==RELAY_OFF && levels[3]==RELAY_OFF && levels[4]==RELAY_OFF && levels[5]==RELAY_OFF);
  advance(150);
  assert(levels[6]==RELAY_OFF);
  send("VAA_HELLO 0123456789abcdef"); advance(150);
- assert(Serial.output.find("VAA_READY 4.3.1 0123456789abcdef DIRECT_5_S2")!=std::string::npos);
+ assert(Serial.output.find("VAA_READY 4.3.2 0123456789abcdef DIRECT_5_S2")!=std::string::npos);
+ assert(!running && levels[5]==RELAY_OFF);
 
  // Reject color while stopped
  send("VAA_CMD 0123456789abcdef 1 RED");
@@ -43,6 +44,13 @@ int main(int argc, char**){
  send("VAA_CMD 0123456789abcdef 2 START");
  assert(running && levels[5]==RELAY_ON);
  assert(Serial.output.find("VAA_ACK 0123456789abcdef 2 START")!=std::string::npos);
+ advance(149);
+ assert(running && levels[5]==RELAY_ON);
+ send("VAA_CMD 0123456789abcdef 2 START");
+ advance(1);
+ assert(running && levels[5]==RELAY_OFF);
+ send("VAA_CMD 0123456789abcdef 2 START");
+ assert(running && levels[5]==RELAY_OFF);
 
  // 1. RED -> queued in q1, immediate ACK, D7 triggers D2 for 350ms
  send("VAA_CMD 0123456789abcdef 3 RED");
@@ -71,9 +79,9 @@ int main(int argc, char**){
  levels[7]=HIGH; loop(); advance(60);
  // Now RED arrives at D7 and BLUE arrives at D8 simultaneously
  levels[7]=LOW; levels[8]=LOW; loop(); advance(25);
- assert(levels[2]==RELAY_ON && levels[3]==RELAY_ON && levels[4]==RELAY_OFF && levels[5]==RELAY_ON);
+ assert(levels[2]==RELAY_ON && levels[3]==RELAY_ON && levels[4]==RELAY_OFF && levels[5]==RELAY_OFF);
  advance(349); assert(levels[2]==RELAY_ON && levels[3]==RELAY_ON);
- advance(1); assert(levels[2]==RELAY_OFF && levels[3]==RELAY_OFF && levels[5]==RELAY_ON);
+ advance(1); assert(running && levels[2]==RELAY_OFF && levels[3]==RELAY_OFF && levels[5]==RELAY_OFF);
  levels[7]=HIGH; levels[8]=HIGH; loop(); advance(60);
 
  // 3. YELLOW -> passes D7 (to q2), passes D8 -> does NOT fire D2/D3, pulses D4 indicator 150ms
@@ -116,8 +124,9 @@ int main(int argc, char**){
 
  send("VAA_HELLO 0123456789abcdef"); advance(150);
  send("VAA_CMD 0123456789abcdef 1 START");
+ assert(levels[5]==RELAY_ON);
  levels[8]=LOW;loop();advance(25);
- assert(!running && levels[3]==RELAY_OFF);
+ assert(!running && levels[3]==RELAY_OFF && levels[5]==RELAY_OFF && levels[6]==RELAY_ON);
  assert(Serial.output.find("UNMATCHED_D8")!=std::string::npos);
  levels[8]=HIGH;loop();advance(60);
 
@@ -231,5 +240,18 @@ int main(int argc, char**){
  assert(!running && levels[5]==RELAY_OFF && levels[3]==RELAY_OFF && levels[4]==RELAY_OFF);
  assert(Serial.output.find("SHORT_GAP_D8")!=std::string::npos);
 
- std::cout<<"PASS firmware 4.3.1: both sorter modes, distinct adjacent pulses, short-gap and watchdog stops\n";
+ // STOP cancels a START pulse in progress and still completes the D6 pulse.
+ levels[7]=HIGH; levels[8]=HIGH; loop(); advance(60);
+ send("VAA_HELLO 0123456789abcdef"); advance(150);
+ Serial.output.clear();
+ send("VAA_CMD 0123456789abcdef 1 START");
+ advance(50);
+ assert(running && levels[5]==RELAY_ON);
+ send("VAA_CMD 0123456789abcdef 2 STOP");
+ assert(!running && levels[5]==RELAY_OFF && levels[6]==RELAY_ON);
+ advance(150);
+ assert(!running && levels[5]==RELAY_OFF && levels[6]==RELAY_OFF);
+ assert(Serial.output.find("VAA_ACK 0123456789abcdef 2 STOP")!=std::string::npos);
+
+ std::cout<<"PASS firmware: momentary START, both sorter modes, distinct adjacent pulses, short-gap and watchdog stops\n";
 }

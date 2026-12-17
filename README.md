@@ -39,13 +39,13 @@ uv run main.py --sort-mode physical
 Cờ khóa lựa chọn chế độ cho đến khi thoát app. Với `uv run main.py`, chọn chế độ
 trong Cấu hình hệ thống.
 
-Khi mở app, hệ thống ở trạng thái **Chưa chạy**. App giữ RUN tắt cho tới khi bạn nhấn **START**.
+Khi mở app, hệ thống ở trạng thái **Chưa chạy**. App chỉ yêu cầu chạy khi bạn nhấn **START**.
 
 1. Mở Cấu hình hệ thống, chọn camera và cổng USB rồi nhấn **Kết nối**.
 2. Đặt ROI tại đoạn chỉ có một vật đi qua, không bao toàn bộ băng tải.
 3. Để trống ROI, nhấn Lấy nền trống. Không lấy nền khi trong vùng còn sản phẩm.
-4. Chờ Arduino xác nhận firmware và ROI, D7, D8 đều trống. Nhấn **START** để bật RUN trên D5 và bắt đầu phân loại. Camera chốt màu trước D7.
-5. Nhấn **STOP** để tắt RUN và hủy lệnh màu. Chờ Arduino xác nhận STOP. Nhật ký được giữ khi dừng hoặc xóa bộ đếm.
+4. Chờ Arduino xác nhận firmware và ROI, D7, D8 đều trống. Nhấn **START** để phát một xung D5 và bắt đầu phân loại. Camera chốt màu trước D7.
+5. Nhấn **STOP** để phát xung D6 và hủy lệnh màu. Chờ Arduino xác nhận STOP. Nhật ký được giữ khi dừng hoặc xóa bộ đếm.
 
 Khi mở app, khung camera, bộ đếm và nhật ký bắt đầu trống. Camera mở khi người dùng nhấn **Kết nối**.
 
@@ -74,7 +74,7 @@ Không gửi ảnh ra mạng; chỉ lưu metadata và hash ảnh nền, không t
 
 App xác nhận firmware bằng nonce, tự nạp Uno nếu chưa đúng firmware, rồi mới
 cho START/STOP/màu. D2 gạt đỏ tại D7, D3 gạt xanh tại D8, D4 báo vàng tại D8.
-D5 giữ RUN và D6 báo STOP. Các ngõ ra kích LOW.
+D5 và D6 mô phỏng nút nhấn START và STOP của PLC bằng xung LOW 150 ms.
 Xem [đấu dây/firmware](firmware/uno/README.md).
 Cổng USB có thể làm Uno reset do hành vi DTR/RTS của OS/driver.
 
